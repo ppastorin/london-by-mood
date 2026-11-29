@@ -282,6 +282,7 @@ jobs:
           for place in 'Leinster Gardens False Facades' 'Elfin Oak'; do
             jq -e --arg place "${place}" '.places | any(.name == $place and .status == "published" and (.descriptionIt | length) > 80 and (.hookIt | length) > 50)' <<<"${places}" >/dev/null
           done
+          jq -e '.places | any(.id == "LA-C6393006" and .name == "London Museum" and .category == "MUSEUM" and (.collections | index("MUSEUM")) and .status == "published" and .officialUrl == "https://www.londonmuseum.org.uk/smithfield/visit/" and (.description | length) > 200 and (.descriptionIt | length) > 200)' <<<"${places}" >/dev/null
           printf '%s' "${places}" | node scripts/verify-additions-20261025.mjs
           mood_html="$(curl --fail --silent --show-error "${base_url}/")"
           grep -q "London by Mood" <<<"${mood_html}"
