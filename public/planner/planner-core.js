@@ -1086,7 +1086,13 @@ function semanticMatches(place, terms) {
 function semanticFit(place, terms) { return semanticMatches(place, terms) > 0; }
 
 function placeMatchesCategoryRule(place, rule) {
-  return place.category === rule.category && (!rule.conceptRequired || semanticFit(place, rule.semanticTerms));
+  return place.category === rule.category && (!rule.conceptRequired || strictSemanticFit(place, rule.semanticTerms));
+}
+
+function strictSemanticFit(place, terms) {
+  const name = normalText(place.name);
+  const identityCopy = normalText(`${String(place.description || "").slice(0, 72)} ${String(place.hook || "").slice(0, 72)}`);
+  return terms.some((term) => termVariants(term).some((variant) => name.includes(variant) || identityCopy.includes(variant)));
 }
 
 function termVariants(value) {

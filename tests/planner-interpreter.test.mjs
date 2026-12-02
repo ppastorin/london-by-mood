@@ -169,6 +169,8 @@ test("compact mixed-theme planning chooses one complete cluster instead of dista
     fixture("local-garden", "Fulham Palace Garden", "PARK", 51.472, -.212, "A contemplative garden."),
     fixture("local-books", "Old Pages", "SHOPPING", 51.474, -.208, "A secondhand bookshop with used books."),
     fixture("local-park", "Bishops Park Garden", "PARK", 51.475, -.215, "A riverside garden."),
+    fixture("local-cemetery", "Local Cemetery", "RELIGIOUS", 51.473, -.211,
+      "A tranquil Victorian cemetery with winding avenues, monuments and a pair of domed chapels at its far end."),
     fixture("far-garden", "Osterley Garden", "PARK", 51.480, -.350, "A landscaped garden."),
   ];
   const input = { startDate: "2026-12-02", startTime: "09:00", endTime: "19:00", pace: "balanced", transport: "mixed",
@@ -187,6 +189,8 @@ test("compact mixed-theme planning chooses one complete cluster instead of dista
   assert.equal(coverage.coherentCluster.complete, true);
   assert.equal(plan.validation.status, "READY");
   assert.ok(plan.days[0].stops.some((stop) => stop.place.id === "local-books"));
+  assert.ok(plan.days[0].stops.some((stop) => stop.place.id === "local-church"));
+  assert.ok(!plan.days[0].stops.some((stop) => stop.place.id === "local-cemetery"));
   assert.ok(!plan.days[0].stops.some((stop) => stop.place.id === "far-church" || stop.place.id === "far-garden"));
   assert.ok(plan.validation.spreadKm < 2);
 });
