@@ -3,13 +3,14 @@ const CATEGORIES = ["AREA", "BUILDING", "MUSEUM", "ODDITY", "PARK", "RELIGIOUS",
 const STRENGTHS = ["PRIMARY", "REQUIRED", "PREFERRED", "OPTIONAL", "EXCLUDED"];
 const RELATIONS = ["IN", "NEAR", "NORTH_OF", "SOUTH_OF", "EAST_OF", "WEST_OF"];
 const ROLES = ["SCOPE", "START", "VIA", "END", "EXCLUDE"];
+const REGIONS = ["NONE", "CENTRAL", "NORTH", "NORTH_EAST", "EAST", "SOUTH_EAST", "SOUTH", "SOUTH_WEST", "WEST", "NORTH_WEST"];
 const MOODS = ["quiet", "unexpected", "beautiful", "weird", "local", "green", "atmospheric", "wander"];
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 const ROUTE_STYLES = ["DIRECT", "COMPACT", "SCENIC", "EXPLORATORY", "UNSPECIFIED"];
 const BREAK_TYPES = ["LUNCH", "COFFEE", "REST"];
 
-export const PLANNER_INTENT_SCHEMA_VERSION = "21";
+export const PLANNER_INTENT_SCHEMA_VERSION = "22";
 
 export const PLANNER_INTENT_SCHEMA = Object.freeze({
   type: "object",
@@ -36,9 +37,10 @@ export const PLANNER_INTENT_SCHEMA = Object.freeze({
           relation: { type: "string", enum: RELATIONS },
           query: { type: "string" },
           label: { type: "string" },
+          region: { type: "string", enum: REGIONS },
           radiusKm: { type: "number", minimum: 0.5, maximum: 25 },
         },
-        required: ["day", "role", "relation", "query", "label", "radiusKm"],
+        required: ["day", "role", "relation", "query", "label", "region", "radiusKm"],
       },
     },
     categoryPreferences: {
@@ -159,7 +161,7 @@ Interpretation rules:
 - Use role SCOPE for an area in which to choose catalogue stops, EXCLUDE for an area to avoid, START or END for explicit route endpoints, and VIA for an explicit intermediate destination that the route must reach before continuing. Every explicit start, intermediate destination and end is mandatory in geography. A place can appear once as VIA and once as SCOPE when the visitor both wants to reach it and explore stops around it. For example, "start at Millbank Pier, visit Greenwich parks, then finish at Battersea Power Station" requires START Millbank Pier, VIA Greenwich, SCOPE Greenwich with an approximately 3 km radius, and END Battersea Power Station. A start or end is otherwise optional. "No specific destination" is openEnded and requires no clarification.
 - Do not invent a SCOPE such as "the area between A and B" for an endpoint-to-endpoint journey. The route corridor is calculated from START, any explicit VIA points and END. Add SCOPE only when the visitor independently names an area to explore or a boundary to obey.
 - Use IN for "in/across/within", NEAR for "around/near", and the directional relations for "west/east/north/south of". For a directional constraint, query and label must contain only the geocodable reference place: "west of Hyde Park" is relation WEST_OF with query "Hyde Park", never an IN query containing "west of".
-- Treat broad London regions as compound geographic concepts, not named venues. Use directional boundaries that match normal London usage rather than a generic city-centre split. For example, "East London" should be EAST_OF a boundary around Aldgate or Tower Bridge, not Trafalgar Square, and normally NORTH_OF the Thames; label both scopes "East London" and use an 8-12 km radius unless the visitor asks for outer London. Apply equivalent geographic reasoning to West, North and South London instead of asking a geocoder to search the region phrase itself.
+- Treat broad London regions as geographic regions, not named venues. Set geography.region to the matching structured region (including compound regions such as NORTH_WEST or SOUTH_EAST); never leave region=NONE for phrases such as "West London", "north-west London" or "south London". Use role=SCOPE, relation=IN, retain a concise human label and use an 8-15 km radius unless the visitor asks for outer London. The resolver supplies stable regional geometry and will not ask a place-name geocoder to search the conversational region phrase. Use region=NONE for actual districts, streets, stations, landmarks and other individually geocodable places.
 - Set day=0 for every geography item because all constraints apply to the single planned day.
 - Distinguish the main purpose from incidental possibilities. When the whole day is organised around one narrow place type, make its category PRIMARY, strictCategory true and strictConcept true; this applies equally to markets, churches and any future narrow concept. A merely possible stop is OPTIONAL.
 - When two or more place types are equally important, use REQUIRED or PREFERRED for each and do not invent a PRIMARY category. Walking, wandering, local character and atmosphere describe movement or mood; they do not by themselves make AREA the primary category.
@@ -225,6 +227,7 @@ export function normalizePlannerIntent(raw) {
     const query = clean(item?.query, 120);
     if (!role || !relation || !query) return [];
     return [{ day: clampInt(item.day, 0, days, 0), role, relation, query,
+      region: enumValue(item.region, REGIONS, "NONE"),
       label: clean(item.label, 120) || query, radiusKm: clampNumber(item.radiusKm, .5, 25, role === "SCOPE" ? 3 : 1.5) }];
   });
   // START + VIA + END already define a route corridor. Models sometimes add a

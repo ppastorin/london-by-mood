@@ -227,6 +227,27 @@ test("AI output preserves an explicit first visit as first-visitor context", () 
   assert.deepEqual(intent.geography.map((item) => item.role), ["START", "END"]);
 });
 
+test("broad London regions use stable geometry instead of place-name geocoding", async () => {
+  globalThis.fetch = async () => { throw new Error("Broad regions must not reach the geocoder"); };
+  const AI = { run: async () => ({ response: rawIntent({
+    scopeMode: "ANY",
+    geography: [
+      { day: 0, role: "SCOPE", relation: "IN", query: "West London", label: "West London", region: "WEST", radiusKm: 10 },
+      { day: 0, role: "SCOPE", relation: "IN", query: "North-west London", label: "North-west London", region: "NORTH_WEST", radiusKm: 10 },
+    ],
+  }) }) };
+  const response = await worker.fetch(new Request("https://example.com/api/planner/interpret", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: "West or north-west London" }),
+  }), { PLANNER_ENABLED: "true", AI, ASSETS: assets() }, context());
+  const payload = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(payload.intent.geoScopes.map((item) => item.featureType), ["london_region", "london_region"]);
+  assert.deepEqual(payload.intent.geoScopes.map((item) => item.region), ["WEST", "NORTH_WEST"]);
+  assert.ok(payload.intent.geoScopes.every((item) => item.radiusKm >= 16));
+  assert.ok(payload.intent.geoScopes[0].center.lon < -.2);
+});
+
 test("AI contract preserves a direct endpoint route, oddity focus and required lunch break", () => {
   const intent = normalizePlannerIntent(rawIntent({
     geography: [
@@ -350,6 +371,7 @@ test("planner interpretation endpoint uses Workers AI structured output and reso
   assert.ok(modelRequest.response_format.json_schema.properties.routePolicy);
   assert.ok(modelRequest.response_format.json_schema.properties.breaks);
   assert.ok(modelRequest.response_format.json_schema.properties.categoryPreferences.items.properties.conceptRequired);
+  assert.ok(modelRequest.response_format.json_schema.properties.geography.items.properties.region);
   assert.match(modelRequest.messages[0].content, /Do not invent a SCOPE/);
   assert.match(modelRequest.messages[0].content, /routePolicy=DIRECT/);
   assert.match(modelRequest.messages[0].content, /plural or collective request/);

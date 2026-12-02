@@ -6,6 +6,17 @@ const PLACE_BOUNDS = Object.freeze({ west: -1.00, south: 50.80, east: 0.75, nort
 const DEFAULT_LIMIT = 1200;
 const MAX_LIMIT = 2000;
 const CATEGORY_ORDER = ["AREA", "BUILDING", "MUSEUM", "ODDITY", "PARK", "RELIGIOUS", "SHOPPING", "VIEWPOINT"];
+const LONDON_REGIONS = Object.freeze({
+  CENTRAL: region(51.513, -.119, 7, 51.47, 51.56, -.23, .02, "Central London"),
+  NORTH: region(51.59, -.11, 15, 51.52, 51.72, -.27, .10, "North London"),
+  NORTH_EAST: region(51.575, .015, 15, 51.50, 51.70, -.12, .20, "North-east London"),
+  EAST: region(51.52, .06, 18, 51.43, 51.65, -.10, .28, "East London"),
+  SOUTH_EAST: region(51.44, .02, 17, 51.32, 51.53, -.14, .25, "South-east London"),
+  SOUTH: region(51.43, -.11, 17, 51.29, 51.51, -.28, .08, "South London"),
+  SOUTH_WEST: region(51.44, -.27, 18, 51.30, 51.52, -.48, -.10, "South-west London"),
+  WEST: region(51.505, -.285, 18, 51.42, 51.59, -.50, -.13, "West London"),
+  NORTH_WEST: region(51.575, -.245, 16, 51.50, 51.70, -.43, -.10, "North-west London"),
+});
 
 export default {
   async fetch(request, env, ctx) {
@@ -180,7 +191,8 @@ async function resolveIntentGeography(intent, env) {
   for (const item of intent.geography) {
     try {
       const result = await resolveGeographyItem(item, env, memo);
-      resolved.push({ ...item, center: { lat: result.lat, lon: result.lon }, bounds: result.bounds,
+      resolved.push({ ...item, radiusKm: result.radiusKm || item.radiusKm,
+        center: { lat: result.lat, lon: result.lon }, bounds: result.bounds,
         featureType: result.type, resolvedLabel: result.label });
     } catch (error) {
       unresolved.push({ ...item, reason: error instanceof Error ? error.message : "Location could not be resolved" });
@@ -205,6 +217,11 @@ async function resolveIntentGeography(intent, env) {
 }
 
 async function resolveGeographyItem(item, env, memo) {
+  if (item.region && item.region !== "NONE") {
+    const configured = LONDON_REGIONS[item.region];
+    if (!configured) throw new Error(`Unsupported London region: ${item.region}`);
+    return configured;
+  }
   // The model supplies both a search query and a concise label. Geocoders may
   // reject conversational queries such as "Kensington area" while accepting
   // the model's canonical label, so try both without maintaining place aliases.
@@ -228,6 +245,10 @@ async function resolveGeographyItem(item, env, memo) {
     }
   }
   throw lastError || new Error("Location could not be resolved");
+}
+
+function region(lat, lon, radiusKm, south, north, west, east, label) {
+  return { lat, lon, radiusKm, bounds: { south, north, west, east }, type: "london_region", label };
 }
 
 async function queryPlannerDetails(db, ids) {
