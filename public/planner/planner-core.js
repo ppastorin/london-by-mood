@@ -938,7 +938,7 @@ function normalizeCategoryPreferences(value) {
     const maxStops = clamp(Math.trunc(Number(item.maxStops) || 6), minStops, 6);
     const semanticTerms = unique((Array.isArray(item.semanticTerms) ? item.semanticTerms : [])
       .map((term) => normalText(term).trim()).filter(Boolean)).slice(0, 10);
-    return [{ category, strength, minStops, maxStops,
+    return [{ category, strength, minStops, minStopsExplicit: Boolean(item.minStopsExplicit), maxStops,
       conceptLabel: String(item.conceptLabel || "").trim().slice(0, 120), semanticTerms,
       conceptRequired: Boolean(item.conceptRequired) && semanticTerms.length > 0 }];
   });

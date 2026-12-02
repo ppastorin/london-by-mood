@@ -215,7 +215,7 @@ function plannerInputFromControls(intent, geography) {
     breaks: touched.has("planned-break") ? breaksFromControl(document.querySelector("#planned-break").value) : intent.breaks,
     categories: menuCategoriesOverride ? checkedCategories : intent.categories,
     categoryPreferences: menuCategoriesOverride
-      ? checkedCategories.map((category) => ({ category, strength: "PREFERRED", minStops: 0, maxStops: 6,
+      ? checkedCategories.map((category) => ({ category, strength: "PREFERRED", minStops: 0, minStopsExplicit: false, maxStops: 6,
         conceptLabel: "", semanticTerms: [], conceptRequired: false })) : intent.categoryPreferences,
     excludedCategories: intent.excludedCategories, primaryCategory: menuCategoriesOverride ? "" : intent.primaryCategory,
     experience: menuCategoriesOverride ? { ...intent.experience, strictCategory: false, strictConcept: false } : intent.experience,
@@ -246,8 +246,9 @@ function renderCoverageClarification(coverage, intent) {
   const missing = coverage.missingRequirements[0];
   const actions = [];
   if (coverage.canWiden) actions.push({ value: "widen", label: "Widen the search slightly within this part of London" });
-  if (coverage.canRelaxSubtype && missing) actions.push({ value: `relax:${missing.category}`, label: `Keep the area; allow broader ${CATEGORY_LABELS[missing.category].toLowerCase()}` });
-  if (missing && !coverage.canRelaxSubtype) actions.push({ value: `drop:${missing.category}`, label: `Continue without ${missing.label}` });
+  const canRelaxMissing = missing?.conceptRequired && missing.categoryCount >= missing.required;
+  if (canRelaxMissing) actions.push({ value: `relax:${missing.category}`, label: `Keep the area; allow broader ${CATEGORY_LABELS[missing.category].toLowerCase()}` });
+  if (missing && !canRelaxMissing) actions.push({ value: `drop:${missing.category}`, label: `Continue without ${missing.label}` });
   if (!missing && coverage.candidateCount > 0) actions.push({ value: "shorter", label: `Build the shorter ${coverage.candidateCount}-stop exact plan` });
   actions.push({ value: "revise", label: "Revise my request" });
   clarificationPanel.hidden = false;

@@ -9,7 +9,7 @@ const MONTHS = ["january", "february", "march", "april", "may", "june", "july", 
 const ROUTE_STYLES = ["DIRECT", "COMPACT", "SCENIC", "EXPLORATORY", "UNSPECIFIED"];
 const BREAK_TYPES = ["LUNCH", "COFFEE", "REST"];
 
-export const PLANNER_INTENT_SCHEMA_VERSION = "20";
+export const PLANNER_INTENT_SCHEMA_VERSION = "21";
 
 export const PLANNER_INTENT_SCHEMA = Object.freeze({
   type: "object",
@@ -51,13 +51,14 @@ export const PLANNER_INTENT_SCHEMA = Object.freeze({
           category: { type: "string", enum: CATEGORIES },
           strength: { type: "string", enum: STRENGTHS },
           minStops: { type: "integer", minimum: 0, maximum: 6 },
+          minStopsExplicit: { type: "boolean" },
           maxStops: { type: "integer", minimum: 0, maximum: 6 },
           maxStopsExplicit: { type: "boolean" },
           conceptLabel: { type: "string" },
           semanticTerms: { type: "array", maxItems: 10, items: { type: "string" } },
           conceptRequired: { type: "boolean" },
         },
-        required: ["category", "strength", "minStops", "maxStops", "maxStopsExplicit", "conceptLabel", "semanticTerms", "conceptRequired"],
+        required: ["category", "strength", "minStops", "minStopsExplicit", "maxStops", "maxStopsExplicit", "conceptLabel", "semanticTerms", "conceptRequired"],
       },
     },
     experience: {
@@ -164,7 +165,7 @@ Interpretation rules:
 - When two or more place types are equally important, use REQUIRED or PREFERRED for each and do not invent a PRIMARY category. Walking, wandering, local character and atmosphere describe movement or mood; they do not by themselves make AREA the primary category.
 - A multi-theme request such as churches, gardens and secondhand bookshops is not one globally narrow concept. Give each named place type its own category preference, keep experience.strictCategory=false and experience.strictConcept=false, and store each subtype on its own category preference. For example RELIGIOUS can have conceptLabel="churches" and semanticTerms=["church", "chapel", "abbey"]; PARK can have conceptLabel="gardens" and semanticTerms=["garden"]; SHOPPING can have conceptLabel="secondhand bookshops" and semanticTerms=["secondhand bookshop", "used books", "antiquarian books"]. Never put one category's terms in the global experience semanticTerms.
 - When the visitor explicitly names the only desired place types, mark each at least REQUIRED with minStops 1. Use PREFERRED when the wording is merely suggestive (for example "possibly" or "maybe").
-- A plural or collective request for one place type can require multiple stops when it is the principal purpose of the whole day. When several different place types are requested together, plural grammar alone does not require two of each: normally use minStops=1 for each so a coherent four- or five-stop day remains possible. Use minStops 1 for singular wording, "one", "a stop", "possibly" or another clearly optional mention.
+- A plural or collective request for one place type can require multiple stops when it is the principal purpose of the whole day. When several different place types are requested together, plural grammar alone does not require two of each: normally use minStops=1 for each so a coherent four- or five-stop day remains possible. Set minStopsExplicit=true only when the visitor states a number or an unmistakable quantitative minimum; otherwise false. Use minStops 1 for singular wording, "one", "a stop", "possibly" or another clearly optional mention.
 - CATEGORY meanings: AREA=neighbourhoods/streets; BUILDING=architecture/heritage buildings; MUSEUM=small museums/galleries; ODDITY=quirky objects or unusual sites; PARK=parks/gardens/green space; RELIGIOUS=churches/chapels/temples/cemeteries; SHOPPING=markets/independent shops; VIEWPOINT=views.
 - Put experiential adjectives such as quiet, unexpected, beautiful, weird, local, green and atmospheric in moods. Never put mood adjectives in semanticTerms.
 - Category preference conceptLabel and semanticTerms describe the physical subtype requested inside that category. Supply sensible close synonyms. Set conceptRequired=true when the visitor explicitly requires that subtype; use false for "maybe", "possibly" or a broad category with no narrower subtype. Global experience.semanticTerms is retained only for a single narrow concept that genuinely applies to every stop. Category-level concept requirements always take precedence.
@@ -236,13 +237,21 @@ export function normalizePlannerIntent(raw) {
     const category = enumValue(item?.category, CATEGORIES, "");
     const strength = enumValue(item?.strength, STRENGTHS, "");
     if (!category || !strength) return [];
-    const minStops = clampInt(item.minStops, 0, 6, strength === "PRIMARY" || strength === "REQUIRED" ? 1 : 0);
+    const minStopsExplicit = Boolean(item.minStopsExplicit);
+    const interpretedMinimum = clampInt(item.minStops, 0, 6, strength === "PRIMARY" || strength === "REQUIRED" ? 1 : 0);
     const maxStopsExplicit = Boolean(item.maxStopsExplicit);
     const conceptLabel = clean(item.conceptLabel, 120);
     const semanticTerms = unique(array(item.semanticTerms).map((term) => clean(term, 60)).filter(Boolean)).slice(0, 10);
-    return [{ category, strength, minStops, maxStops: maxStopsExplicit ? Math.max(minStops, clampInt(item.maxStops, 0, 6, 6)) : 6,
+    return [{ category, strength, minStops: interpretedMinimum, minStopsExplicit,
+      maxStops: maxStopsExplicit ? Math.max(interpretedMinimum, clampInt(item.maxStops, 0, 6, 6)) : 6,
       maxStopsExplicit, conceptLabel, semanticTerms, conceptRequired: Boolean(item.conceptRequired) && semanticTerms.length > 0 }];
   }), (item) => item.category);
+  const positivePreferenceCount = categoryPreferences.filter((item) => item.strength !== "EXCLUDED").length;
+  if (positivePreferenceCount > 1) {
+    for (const item of categoryPreferences) {
+      if (item.strength !== "EXCLUDED" && !item.minStopsExplicit) item.minStops = Math.min(item.minStops, 1);
+    }
+  }
   const experience = raw.experience && typeof raw.experience === "object" ? raw.experience : {};
   const clarifications = array(raw.clarifications).slice(0, 3).flatMap((item, index) => {
     const question = clean(item?.question, 240);
@@ -257,7 +266,7 @@ export function normalizePlannerIntent(raw) {
   for (const term of exclusionTerms) {
     const category = CATEGORIES.find((candidate) => candidate === term.toUpperCase());
     if (category && !categoryPreferences.some((item) => item.category === category)) {
-      categoryPreferences.push({ category, strength: "EXCLUDED", minStops: 0, maxStops: 0, maxStopsExplicit: true,
+      categoryPreferences.push({ category, strength: "EXCLUDED", minStops: 0, minStopsExplicit: false, maxStops: 0, maxStopsExplicit: true,
         conceptLabel: "", semanticTerms: [], conceptRequired: false });
     }
   }

@@ -118,6 +118,21 @@ test("multi-theme subtype semantics remain attached to their own categories", ()
   assert.deepEqual(intent.experience.semanticTerms, []);
 });
 
+test("plural grammar cannot inflate every category in a mixed day without an explicit number", () => {
+  const inferred = normalizePlannerIntent(rawIntent({ categoryPreferences: [
+    { category: "RELIGIOUS", strength: "REQUIRED", minStops: 2, minStopsExplicit: false, maxStops: 6, maxStopsExplicit: false },
+    { category: "PARK", strength: "REQUIRED", minStops: 2, minStopsExplicit: false, maxStops: 6, maxStopsExplicit: false },
+    { category: "SHOPPING", strength: "REQUIRED", minStops: 2, minStopsExplicit: false, maxStops: 6, maxStopsExplicit: false },
+  ] }));
+  const explicit = normalizePlannerIntent(rawIntent({ categoryPreferences: [
+    { category: "RELIGIOUS", strength: "REQUIRED", minStops: 2, minStopsExplicit: true, maxStops: 6, maxStopsExplicit: false },
+    { category: "PARK", strength: "REQUIRED", minStops: 1, minStopsExplicit: false, maxStops: 6, maxStopsExplicit: false },
+  ] }));
+
+  assert.deepEqual(inferred.categoryPreferences.map((item) => item.minStops), [1, 1, 1]);
+  assert.deepEqual(explicit.categoryPreferences.map((item) => item.minStops), [2, 1]);
+});
+
 test("coverage prefers four exact multi-theme stops to a fifth approximate stop", () => {
   const places = [
     fixture("church-1", "St Anne Church", "RELIGIOUS", 51.5000, -.2000, "A quiet parish church."),
