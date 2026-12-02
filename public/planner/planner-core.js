@@ -1056,7 +1056,7 @@ function geographyFit(place, scope) {
   if (scope.relation === "NEAR") return distance <= scope.radiusKm;
   if (scope.relation === "IN") {
     if (!scope.bounds) return distance <= scope.radiusKm;
-    const padding = Math.min(.018, Math.max(.003, scope.radiusKm / 111));
+    const padding = scope.featureType === "london_region" ? 0 : Math.min(.018, Math.max(.003, scope.radiusKm / 111));
     return distance <= scope.radiusKm && lat >= scope.bounds.south - padding && lat <= scope.bounds.north + padding
       && lon >= scope.bounds.west - padding && lon <= scope.bounds.east + padding;
   }

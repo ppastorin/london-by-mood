@@ -9,8 +9,32 @@ const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "frida
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 const ROUTE_STYLES = ["DIRECT", "COMPACT", "SCENIC", "EXPLORATORY", "UNSPECIFIED"];
 const BREAK_TYPES = ["LUNCH", "COFFEE", "REST"];
+const EXPERIENTIAL_CONCEPT_WORDS = new Set(["best", "excellent", "unexpected", "unusual", "unique", "quirky", "beautiful",
+  "atmospheric", "local", "interesting", "striking", "impressive", "hidden", "odd", "nice"]);
+const GENERIC_CATEGORY_WORDS = Object.freeze({
+  AREA: new Set(["area", "areas", "neighbourhood", "neighbourhoods", "neighborhood", "neighborhoods", "street", "streets"]),
+  BUILDING: new Set(["architecture", "architectural", "building", "buildings", "design", "structure", "structures"]),
+  MUSEUM: new Set(["museum", "museums"]),
+  ODDITY: new Set(["oddity", "oddities", "curiosity", "curiosities"]),
+  PARK: new Set(["park", "parks", "green", "space", "spaces"]),
+  RELIGIOUS: new Set(["sacred", "religious", "place", "places", "site", "sites"]),
+  SHOPPING: new Set(["shopping", "shop", "shops", "store", "stores"]),
+  VIEWPOINT: new Set(["view", "views", "viewpoint", "viewpoints", "panorama", "panoramas"]),
+});
 
-export const PLANNER_INTENT_SCHEMA_VERSION = "22";
+export const PLANNER_INTENT_SCHEMA_VERSION = "23";
+
+const REGION_MENTIONS = Object.freeze([
+  { region: "NORTH_WEST", label: "North-west London", pattern: /\bnorth[\s-]*west(?:ern)?\s+london\b/i },
+  { region: "NORTH_EAST", label: "North-east London", pattern: /\bnorth[\s-]*east(?:ern)?\s+london\b/i },
+  { region: "SOUTH_WEST", label: "South-west London", pattern: /\bsouth[\s-]*west(?:ern)?\s+london\b/i },
+  { region: "SOUTH_EAST", label: "South-east London", pattern: /\bsouth[\s-]*east(?:ern)?\s+london\b/i },
+  { region: "CENTRAL", label: "Central London", pattern: /\bcentral\s+london\b/i },
+  { region: "NORTH", label: "North London", pattern: /\bnorth(?:ern)?\s+london\b/i },
+  { region: "EAST", label: "East London", pattern: /(?<!north-)(?<!north )(?<!south-)(?<!south )\beast(?:ern)?\s+london\b/i },
+  { region: "SOUTH", label: "South London", pattern: /\bsouth(?:ern)?\s+london\b/i },
+  { region: "WEST", label: "West London", pattern: /(?<!north-)(?<!north )(?<!south-)(?<!south )\bwest(?:ern)?\s+london\b/i },
+]);
 
 export const PLANNER_INTENT_SCHEMA = Object.freeze({
   type: "object",
@@ -152,7 +176,7 @@ Your only task is to translate a visitor's request into the supplied JSON schema
 
 Interpretation rules:
 - This planner always creates exactly one day and days must be 1. If a request assigns different areas or themes to different days, ask which single-day option to plan; do not silently combine incompatible day briefs.
-- Geography is a hard constraint whenever the user names an area, direction, start or end. Never replace it with a better-known part of London.
+- Geography is a hard constraint whenever the user names an area, direction, start or end. Never replace it with a better-known part of London. Treat every geographic clause independently: a starting point never replaces a separately stated area or regional boundary. For example, "starting around Victoria station; remain strictly in West London" requires both START Victoria station and SCOPE region=WEST.
 - SCOPE constraints normally combine with scopeMode=ALL. When the visitor explicitly offers alternative areas with "or" or "either", use scopeMode=ANY: they are alternatives, never an intersection. Preserve those alternatives as geocodable scopes so the catalogue coverage stage can compare them and keep the day coherent. Ask an interpretation clarification only if the geographic wording itself is ambiguous; do not invent a false precise boundary or silently discard one alternative.
 - Familiarity is explicit visitor context. "First time", "first visit", "first trip" or never having visited means familiarity=first. Repeat visits, already having seen the main sights or living in London means familiarity=returning. Never leave familiarity unspecified when the visitor states it.
 - For a first visit with no narrower overriding theme, the itinerary should be led by London's defining, widely recognised landmarks across appropriate categories. Requests for the essentials, highlights, classics, iconic or famous London reinforce that interpretation. Do not translate a generic request for London essentials into AREA or BUILDING category requirements: familiarity carries the landmark intent and allows a balanced mix of buildings, public spaces, sacred sites, views and major cultural places.
@@ -213,7 +237,23 @@ export async function interpretPlannerIntent(prompt, env, answers = {}) {
     throw new PlannerInterpreterError("AI_INTERPRETER_FAILED", `The AI interpreter could not process this request: ${error instanceof Error ? error.message : "unknown error"}`, 502);
   }
   const raw = parseModelOutput(output);
-  return normalizePlannerIntent(raw);
+  return ensureExplicitRegionScopes(prompt, normalizePlannerIntent(raw));
+}
+
+function ensureExplicitRegionScopes(prompt, intent) {
+  const source = String(prompt || "");
+  for (const mention of REGION_MENTIONS) {
+    const match = mention.pattern.exec(source);
+    if (!match) continue;
+    const prefix = source.slice(Math.max(0, match.index - 45), match.index).toLocaleLowerCase("en-GB");
+    const role = /\b(?:avoid|avoiding|exclude|excluding|outside|not in|never in|without)\b[^.;,]*$/.test(prefix) ? "EXCLUDE" : "SCOPE";
+    if (intent.geography.some((item) => item.region === mention.region && item.role === role)) continue;
+    intent.geography.push({ day: 0, role, relation: "IN", query: mention.label, label: mention.label,
+      region: mention.region, radiusKm: 12 });
+    intent.assumptions = unique([...(intent.assumptions || []), `${mention.label} is enforced as an explicit ${role === "EXCLUDE" ? "exclusion" : "regional boundary"}.`]);
+    intent.insights = unique([...(intent.insights || []), `${role === "EXCLUDE" ? "avoid" : "strictly in"} ${mention.label}`]);
+  }
+  return intent;
 }
 
 export function normalizePlannerIntent(raw) {
@@ -244,7 +284,8 @@ export function normalizePlannerIntent(raw) {
     const interpretedMinimum = clampInt(item.minStops, 0, 6, strength === "PRIMARY" || strength === "REQUIRED" ? 1 : 0);
     const maxStopsExplicit = Boolean(item.maxStopsExplicit);
     const conceptLabel = clean(item.conceptLabel, 120);
-    const semanticTerms = unique(array(item.semanticTerms).map((term) => clean(term, 60)).filter(Boolean)).slice(0, 10);
+    const interpretedTerms = unique(array(item.semanticTerms).map((term) => simplifyConceptTerm(clean(term, 60))).filter(Boolean)).slice(0, 10);
+    const semanticTerms = isOnlyExperientialCategoryConcept(category, conceptLabel, interpretedTerms) ? [] : interpretedTerms;
     return [{ category, strength, minStops: interpretedMinimum, minStopsExplicit,
       maxStops: maxStopsExplicit ? Math.max(interpretedMinimum, clampInt(item.maxStops, 0, 6, 6)) : 6,
       maxStopsExplicit, conceptLabel, semanticTerms, conceptRequired: Boolean(item.conceptRequired) && semanticTerms.length > 0 }];
@@ -342,6 +383,18 @@ export function normalizePlannerIntent(raw) {
     insights: unique(array(raw.insights).map((item) => clean(item, 120)).filter(Boolean)), clarifications,
     confidence: clampNumber(raw.confidence, 0, 1, .5),
   };
+}
+
+function isOnlyExperientialCategoryConcept(category, label, terms) {
+  const genericWords = GENERIC_CATEGORY_WORDS[category] || new Set();
+  const words = `${label} ${terms.join(" ")}`.toLocaleLowerCase("en-GB").match(/[a-z]+/g) || [];
+  return words.length > 0 && words.every((word) => EXPERIENTIAL_CONCEPT_WORDS.has(word) || genericWords.has(word));
+}
+
+function simplifyConceptTerm(value) {
+  const words = String(value || "").split(/\s+/).filter(Boolean);
+  const specific = words.filter((word) => !EXPERIENTIAL_CONCEPT_WORDS.has(word.toLocaleLowerCase("en-GB").replace(/[^a-z]/g, "")));
+  return specific.join(" ") || words.join(" ");
 }
 
 function parseModelOutput(output) {

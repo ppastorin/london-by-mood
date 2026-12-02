@@ -118,6 +118,28 @@ test("multi-theme subtype semantics remain attached to their own categories", ()
   assert.deepEqual(intent.experience.semanticTerms, []);
 });
 
+test("qualitative architecture language does not become an artificial building subtype", () => {
+  const intent = normalizePlannerIntent(rawIntent({
+    categoryPreferences: [{ category: "BUILDING", strength: "REQUIRED", minStops: 1,
+      conceptLabel: "unexpected architecture", semanticTerms: ["unusual building", "unique architecture", "quirky design"],
+      conceptRequired: true }],
+  }));
+
+  assert.deepEqual(intent.categoryPreferences[0].semanticTerms, []);
+  assert.equal(intent.categoryPreferences[0].conceptRequired, false);
+});
+
+test("a real subtype such as local markets remains a required shopping concept", () => {
+  const intent = normalizePlannerIntent(rawIntent({
+    categoryPreferences: [{ category: "SHOPPING", strength: "REQUIRED", minStops: 1,
+      conceptLabel: "local markets", semanticTerms: ["local market", "street market", "independent shops"],
+      conceptRequired: true }],
+  }));
+
+  assert.deepEqual(intent.categoryPreferences[0].semanticTerms, ["market", "street market", "independent shops"]);
+  assert.equal(intent.categoryPreferences[0].conceptRequired, true);
+});
+
 test("plural grammar cannot inflate every category in a mixed day without an explicit number", () => {
   const inferred = normalizePlannerIntent(rawIntent({ categoryPreferences: [
     { category: "RELIGIOUS", strength: "REQUIRED", minStops: 2, minStopsExplicit: false, maxStops: 6, maxStopsExplicit: false },
@@ -279,6 +301,41 @@ test("broad London regions use stable geometry instead of place-name geocoding",
   assert.deepEqual(payload.intent.geoScopes.map((item) => item.region), ["WEST", "NORTH_WEST"]);
   assert.ok(payload.intent.geoScopes.every((item) => item.radiusKm >= 16));
   assert.ok(payload.intent.geoScopes[0].center.lon < -.2);
+});
+
+test("an explicit regional boundary survives when the model returns only a starting point", async () => {
+  globalThis.fetch = async (url) => {
+    const query = new URL(url).searchParams.get("q");
+    assert.match(query, /Victoria station/i);
+    return Response.json([{ display_name: "London Victoria station", lat: "51.4950525", lon: "-0.1448455",
+      boundingbox: ["51.4941", "51.4960", "-0.1455", "-0.1427"], type: "train_station" }]);
+  };
+  const AI = { run: async () => ({ response: rawIntent({
+    geography: [{ day: 0, role: "START", relation: "NEAR", query: "Victoria station", label: "Victoria station", region: "NONE", radiusKm: .5 }],
+  }) }) };
+  const prompt = "A Saturday in west London, starting around Victoria station. Remain strictly in west London.";
+  const response = await worker.fetch(new Request("https://example.com/api/planner/interpret", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt }),
+  }), { PLANNER_ENABLED: "true", AI, ASSETS: assets() }, context());
+  const payload = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(payload.intent.resolvedGeography.map((item) => [item.role, item.region]), [["START", "NONE"], ["SCOPE", "WEST"]]);
+  assert.equal(payload.intent.geoScopes[0].featureType, "london_region");
+  assert.equal(payload.intent.geoScopes[0].bounds.south, 51.47);
+
+  const plan = buildPlan([
+    fixture("west-1", "West Garden", "PARK", 51.49, -.20, "A west London garden."),
+    fixture("west-2", "West Church", "RELIGIOUS", 51.50, -.19, "A west London church."),
+    fixture("west-3", "West Market", "SHOPPING", 51.51, -.18, "A west London market."),
+    fixture("west-4", "West Building", "BUILDING", 51.50, -.17, "A west London building."),
+    fixture("central-edge", "Central Edge Market", "SHOPPING", 51.51, -.15, "A market outside the strict west boundary."),
+    fixture("tooting", "Granada Bingo Hall", "BUILDING", 51.428, -.168, "A former cinema in Tooting."),
+    fixture("hackney", "Broadway Market", "SHOPPING", 51.536, -.061, "A market in Hackney."),
+  ], { startDate: "2026-12-05", startTime: "09:00", endTime: "19:00", pace: "relaxed", transport: "mixed",
+    geoScopes: payload.intent.geoScopes, routeStart: payload.intent.routeStart });
+  assert.ok(plan.days[0].stops.length >= 4);
+  assert.ok(plan.days[0].stops.every((stop) => stop.place.id.startsWith("west-")));
 });
 
 test("AI contract preserves a direct endpoint route, oddity focus and required lunch break", () => {

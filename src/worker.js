@@ -14,7 +14,7 @@ const LONDON_REGIONS = Object.freeze({
   SOUTH_EAST: region(51.44, .02, 17, 51.32, 51.53, -.14, .25, "South-east London"),
   SOUTH: region(51.43, -.11, 17, 51.29, 51.51, -.28, .08, "South London"),
   SOUTH_WEST: region(51.44, -.27, 18, 51.30, 51.52, -.48, -.10, "South-west London"),
-  WEST: region(51.505, -.285, 18, 51.42, 51.59, -.50, -.14, "West London"),
+  WEST: region(51.505, -.285, 18, 51.47, 51.59, -.50, -.16, "West London"),
   NORTH_WEST: region(51.575, -.245, 16, 51.50, 51.70, -.43, -.14, "North-west London"),
 });
 
