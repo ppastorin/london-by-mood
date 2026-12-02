@@ -9,7 +9,7 @@ const MONTHS = ["january", "february", "march", "april", "may", "june", "july", 
 const ROUTE_STYLES = ["DIRECT", "COMPACT", "SCENIC", "EXPLORATORY", "UNSPECIFIED"];
 const BREAK_TYPES = ["LUNCH", "COFFEE", "REST"];
 
-export const PLANNER_INTENT_SCHEMA_VERSION = "19";
+export const PLANNER_INTENT_SCHEMA_VERSION = "20";
 
 export const PLANNER_INTENT_SCHEMA = Object.freeze({
   type: "object",
@@ -53,8 +53,11 @@ export const PLANNER_INTENT_SCHEMA = Object.freeze({
           minStops: { type: "integer", minimum: 0, maximum: 6 },
           maxStops: { type: "integer", minimum: 0, maximum: 6 },
           maxStopsExplicit: { type: "boolean" },
+          conceptLabel: { type: "string" },
+          semanticTerms: { type: "array", maxItems: 10, items: { type: "string" } },
+          conceptRequired: { type: "boolean" },
         },
-        required: ["category", "strength", "minStops", "maxStops", "maxStopsExplicit"],
+        required: ["category", "strength", "minStops", "maxStops", "maxStopsExplicit", "conceptLabel", "semanticTerms", "conceptRequired"],
       },
     },
     experience: {
@@ -147,7 +150,7 @@ Your only task is to translate a visitor's request into the supplied JSON schema
 Interpretation rules:
 - This planner always creates exactly one day and days must be 1. If a request assigns different areas or themes to different days, ask which single-day option to plan; do not silently combine incompatible day briefs.
 - Geography is a hard constraint whenever the user names an area, direction, start or end. Never replace it with a better-known part of London.
-- SCOPE constraints normally combine with scopeMode=ALL. When the visitor explicitly offers alternative areas with "or" or "either", use scopeMode=ANY: they are alternatives, never an intersection. If those alternatives are broad enough to produce materially different days, ask one concise clarification before planning. Ask which area should anchor one coherent day, with concrete compact-area choices and "Use your best judgement"; do not silently discard one alternative. Before that answer, geography may be empty rather than inventing a false precise boundary. After the answer, choose one specific, geocodable district that fits the themes rather than returning the broad region phrase itself.
+- SCOPE constraints normally combine with scopeMode=ALL. When the visitor explicitly offers alternative areas with "or" or "either", use scopeMode=ANY: they are alternatives, never an intersection. Preserve those alternatives as geocodable scopes so the catalogue coverage stage can compare them and keep the day coherent. Ask an interpretation clarification only if the geographic wording itself is ambiguous; do not invent a false precise boundary or silently discard one alternative.
 - Familiarity is explicit visitor context. "First time", "first visit", "first trip" or never having visited means familiarity=first. Repeat visits, already having seen the main sights or living in London means familiarity=returning. Never leave familiarity unspecified when the visitor states it.
 - For a first visit with no narrower overriding theme, the itinerary should be led by London's defining, widely recognised landmarks across appropriate categories. Requests for the essentials, highlights, classics, iconic or famous London reinforce that interpretation. Do not translate a generic request for London essentials into AREA or BUILDING category requirements: familiarity carries the landmark intent and allows a balanced mix of buildings, public spaces, sacred sites, views and major cultural places.
 - "Without feeling like a tick-box tour", "not a checklist" and similar wording asks for selectivity and coherence, not obscure places. Preserve first-visit landmark priority, normally use pace=balanced, and choose a COMPACT or SCENIC route rather than cramming in disconnected stops.
@@ -159,12 +162,12 @@ Interpretation rules:
 - Set day=0 for every geography item because all constraints apply to the single planned day.
 - Distinguish the main purpose from incidental possibilities. When the whole day is organised around one narrow place type, make its category PRIMARY, strictCategory true and strictConcept true; this applies equally to markets, churches and any future narrow concept. A merely possible stop is OPTIONAL.
 - When two or more place types are equally important, use REQUIRED or PREFERRED for each and do not invent a PRIMARY category. Walking, wandering, local character and atmosphere describe movement or mood; they do not by themselves make AREA the primary category.
-- A multi-theme request such as churches, gardens and secondhand bookshops is not one globally narrow concept. Give each named place type its own category preference, keep strictCategory=false and strictConcept=false, and use semanticTerms only to improve ranking for the narrower subtype (for example secondhand, used or antiquarian bookshops). Never use one theme's terms to exclude the other requested categories.
+- A multi-theme request such as churches, gardens and secondhand bookshops is not one globally narrow concept. Give each named place type its own category preference, keep experience.strictCategory=false and experience.strictConcept=false, and store each subtype on its own category preference. For example RELIGIOUS can have conceptLabel="churches" and semanticTerms=["church", "chapel", "abbey"]; PARK can have conceptLabel="gardens" and semanticTerms=["garden"]; SHOPPING can have conceptLabel="secondhand bookshops" and semanticTerms=["secondhand bookshop", "used books", "antiquarian books"]. Never put one category's terms in the global experience semanticTerms.
 - When the visitor explicitly names the only desired place types, mark each at least REQUIRED with minStops 1. Use PREFERRED when the wording is merely suggestive (for example "possibly" or "maybe").
-- A plural or collective request for stops of one place type (for example oddities, churches, markets, gardens or viewpoints) requires minStops at least 2. Use minStops 1 only for singular wording, "one", "a stop", "possibly" or another clearly optional mention.
+- A plural or collective request for one place type can require multiple stops when it is the principal purpose of the whole day. When several different place types are requested together, plural grammar alone does not require two of each: normally use minStops=1 for each so a coherent four- or five-stop day remains possible. Use minStops 1 for singular wording, "one", "a stop", "possibly" or another clearly optional mention.
 - CATEGORY meanings: AREA=neighbourhoods/streets; BUILDING=architecture/heritage buildings; MUSEUM=small museums/galleries; ODDITY=quirky objects or unusual sites; PARK=parks/gardens/green space; RELIGIOUS=churches/chapels/temples/cemeteries; SHOPPING=markets/independent shops; VIEWPOINT=views.
 - Put experiential adjectives such as quiet, unexpected, beautiful, weird, local, green and atmospheric in moods. Never put mood adjectives in semanticTerms.
-- semanticTerms are generic physical place-type nouns, not named venues or moods. Supply them only when the user's concept is narrower than the category, such as market, church, cemetery or brutalist building. Include sensible close synonyms. Set strictConcept only when every stop should match that narrow concept.
+- Category preference conceptLabel and semanticTerms describe the physical subtype requested inside that category. Supply sensible close synonyms. Set conceptRequired=true when the visitor explicitly requires that subtype; use false for "maybe", "possibly" or a broad category with no narrower subtype. Global experience.semanticTerms is retained only for a single narrow concept that genuinely applies to every stop. Category-level concept requirements always take precedence.
 - PRIMARY means the whole itinerary is led by that category. REQUIRED means at least minStops. PREFERRED is important but not mandatory. OPTIONAL is a possible addition. EXCLUDED is forbidden. minStops and maxStops count itinerary stops, never days.
 - maxStops is a visitor-imposed ceiling only when the visitor explicitly says "only", "exactly", "at most" or gives another clear numeric cap. In that case set maxStopsExplicit=true. Otherwise set maxStopsExplicit=false and maxStops=6 so the route engine can fill the available day; never copy minStops into maxStops by default.
 - Negation always wins: a negated known category must be a categoryPreference with strength EXCLUDED, not only a free-text exclusion. A request for no big/major museums keeps MUSEUM available but sets museumScale SMALL_ONLY.
@@ -176,7 +179,7 @@ Interpretation rules:
 - Capture every explicit meal, coffee or rest request in breaks. A lunch request normally means a required LUNCH break of 45-60 minutes between 12:00 and 14:30; "long lunch" means 75-90 minutes. Preserve stated timing, duration and qualities such as eating alone in preference, but do not invent a restaurant. Do not ask about cuisine unless it is essential to the visitor's request.
 - When visitors ask to stop along a route for a named place type, that place type is a genuine itinerary requirement. Use its category as PRIMARY or REQUIRED and select a sensible minStops from the wording; do not dilute it with unrelated categories merely to fill the day.
 - General endpoint pattern: "walk from A to B, stopping for [place type], with lunch" means START A, END B, no invented SCOPE or VIA, transport=walking, routePolicy=DIRECT, the matching category PRIMARY or REQUIRED, and one required LUNCH break. Apply this pattern semantically to any London endpoints, place type and break wording; it is not a phrase match.
-- Ask up to three short clarifications when an answer would materially improve the result: resolve ambiguous or alternative broad geography, choose between genuinely different interpretations, confirm a date-dependent request, or settle a conflict such as outdoors versus an indoor category. When a visitor offers two broad areas as alternatives for a multi-theme day, one area-selection question is material because it determines route coherence and catalogue coverage. Do not ask for information already present. Prefer two or three concrete options and include a sensible "Use your best judgement" option when no answer is essential.
+- Ask up to three short clarifications when an answer would materially improve the interpretation: resolve genuinely ambiguous geography, choose between genuinely different meanings, confirm a date-dependent request, or settle a conflict such as outdoors versus an indoor category. Do not guess catalogue coverage: a separate catalogue check handles whether enough matching places exist and may ask the visitor to choose a coherent cluster or an explicit relaxation. Do not ask for information already present. Prefer two or three concrete options and include a sensible "Use your best judgement" option when no answer is essential.
 - Do not put questions in assumptions or insights. Keep insights short and user-facing.
 - If clarification answers are supplied, treat them as authoritative and return no further clarification unless an answer introduces a new material ambiguity.
 - Radius is geometric scope, not travel distance: about 2-3 km for a compact walking-only neighbourhood, 3-5 km for a compact mixed-transport, multi-theme district, 5-8 km around a broad district and up to 15-20 km for a directional part of London. After a clarification selects one district for several required place types, do not use a radius so narrow that it reduces the answer to a single street pocket.
@@ -195,12 +198,14 @@ export async function interpretPlannerIntent(prompt, env, answers = {}) {
   const userContent = answerText ? `${requestContext}\n\nCLARIFICATION ANSWERS:\n${answerText}` : requestContext;
   let output;
   try {
+    const aiOptions = env.PLANNER_AI_GATEWAY_ID ? { gateway: { id: env.PLANNER_AI_GATEWAY_ID, collectLog: true,
+      metadata: { feature: "planner-intent", schemaVersion: PLANNER_INTENT_SCHEMA_VERSION } } } : undefined;
     output = await env.AI.run(env.PLANNER_AI_MODEL || MODEL, {
       messages: [{ role: "system", content: SYSTEM_PROMPT }, { role: "user", content: userContent }],
       response_format: { type: "json_schema", json_schema: PLANNER_INTENT_SCHEMA },
       max_tokens: 2300,
       temperature: 0,
-    });
+    }, aiOptions);
   } catch (error) {
     throw new PlannerInterpreterError("AI_INTERPRETER_FAILED", `The AI interpreter could not process this request: ${error instanceof Error ? error.message : "unknown error"}`, 502);
   }
@@ -233,8 +238,10 @@ export function normalizePlannerIntent(raw) {
     if (!category || !strength) return [];
     const minStops = clampInt(item.minStops, 0, 6, strength === "PRIMARY" || strength === "REQUIRED" ? 1 : 0);
     const maxStopsExplicit = Boolean(item.maxStopsExplicit);
+    const conceptLabel = clean(item.conceptLabel, 120);
+    const semanticTerms = unique(array(item.semanticTerms).map((term) => clean(term, 60)).filter(Boolean)).slice(0, 10);
     return [{ category, strength, minStops, maxStops: maxStopsExplicit ? Math.max(minStops, clampInt(item.maxStops, 0, 6, 6)) : 6,
-      maxStopsExplicit }];
+      maxStopsExplicit, conceptLabel, semanticTerms, conceptRequired: Boolean(item.conceptRequired) && semanticTerms.length > 0 }];
   }), (item) => item.category);
   const experience = raw.experience && typeof raw.experience === "object" ? raw.experience : {};
   const clarifications = array(raw.clarifications).slice(0, 3).flatMap((item, index) => {
@@ -250,7 +257,8 @@ export function normalizePlannerIntent(raw) {
   for (const term of exclusionTerms) {
     const category = CATEGORIES.find((candidate) => candidate === term.toUpperCase());
     if (category && !categoryPreferences.some((item) => item.category === category)) {
-      categoryPreferences.push({ category, strength: "EXCLUDED", minStops: 0, maxStops: 0 });
+      categoryPreferences.push({ category, strength: "EXCLUDED", minStops: 0, maxStops: 0, maxStopsExplicit: true,
+        conceptLabel: "", semanticTerms: [], conceptRequired: false });
     }
   }
   const focusedCategories = categoryPreferences.filter((item) => item.strength !== "EXCLUDED");
@@ -259,6 +267,12 @@ export function normalizePlannerIntent(raw) {
   const preferred = categoryPreferences.filter((item) => item.strength !== "EXCLUDED").map((item) => item.category);
   const excluded = categoryPreferences.filter((item) => item.strength === "EXCLUDED").map((item) => item.category);
   const semanticTerms = unique(array(experience.semanticTerms).map((term) => clean(term, 60)).filter(Boolean)).slice(0, 10);
+  if (semanticTerms.length && Boolean(experience.strictConcept) && focusedCategories.length === 1
+      && !focusedCategories[0].semanticTerms.length) {
+    focusedCategories[0].conceptLabel = clean(experience.label, 120);
+    focusedCategories[0].semanticTerms = semanticTerms;
+    focusedCategories[0].conceptRequired = true;
+  }
   const rawRoutePolicy = raw.routePolicy && typeof raw.routePolicy === "object" ? raw.routePolicy : {};
   const routePolicy = {
     style: enumValue(rawRoutePolicy.style, ROUTE_STYLES, "UNSPECIFIED"),
@@ -307,7 +321,7 @@ export function normalizePlannerIntent(raw) {
     noBigMuseums: raw.museumScale === "SMALL_ONLY",
     crowdSensitive: raw.crowdPreference === "LOW" || raw.touristPreference === "NON_TOURISTIC",
     nonTouristic: raw.touristPreference === "NON_TOURISTIC",
-    marketFocus: primary?.category === "SHOPPING" && semanticTerms.some((term) => /market/i.test(term)),
+    marketFocus: primary?.category === "SHOPPING" && [...semanticTerms, ...(primary?.semanticTerms || [])].some((term) => /market/i.test(term)),
     weekendFlexible: preferredWeekdays.includes(0) && preferredWeekdays.includes(6),
     season: enumValue(raw.season, ["spring", "summer", "autumn", "winter"], undefined),
     preferredWeekdays,

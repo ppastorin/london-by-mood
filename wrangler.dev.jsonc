@@ -18,6 +18,7 @@
   "vars": {
     "PLANNER_ENABLED": "true",
     "PLANNER_AI_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "PLANNER_AI_GATEWAY_ID": "default",
     "GEOCODING_API_URL": "https://nominatim.openstreetmap.org/search",
     "GEOCODING_CACHE_SECONDS": "86400",
     "ROUTING_API_URL": "https://api.heigit.org/openrouteservice/v2/directions/foot-walking/geojson"

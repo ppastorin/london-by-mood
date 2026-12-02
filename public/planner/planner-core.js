@@ -20,6 +20,8 @@ export const CATEGORY_LABELS = Object.freeze({
 
 const NUMBER_WORDS = Object.freeze({ one: 1, two: 2 });
 const PACE_STOPS = Object.freeze({ relaxed: 4, balanced: 5, full: 6 });
+const NORMAL_TARGET_STOPS = 5;
+const NORMAL_MINIMUM_STOPS = 4;
 const EARLY_ACCESS = new Set(["ALWAYS_ACCESSIBLE", "EXTERIOR_ONLY"]);
 const UBER_BOAT_TIMETABLE_URL = "https://www.thamesclippers.com/plan-your-journey/timetable";
 const THAMES_LINE = [
@@ -171,7 +173,8 @@ export function buildPlan(places, rawInput) {
   if (basePool.length < eligiblePlaces.length) {
     warnings.push(`${eligiblePlaces.length - basePool.length} duplicate catalogue ${eligiblePlaces.length - basePool.length === 1 ? "record was" : "records were"} consolidated before planning.`);
   }
-  if (!basePool.length) return { days: [], warnings: ["No published places match these filters yet."], input };
+  if (!basePool.length) return { days: [], warnings: ["No published places match these filters yet."], input,
+    validation: emptyValidation(input, "No published places match these filters yet.") };
   const used = new Set();
   const mustHaves = resolveMustHaves(places, input.mustHaves, warnings);
   const days = [];
@@ -208,8 +211,7 @@ export function buildPlan(places, rawInput) {
     }
     const positiveCategoryRules = input.categoryPreferences.filter((item) => item.strength !== "EXCLUDED");
     if (positiveCategoryRules.length && positiveCategoryRules.every((item) => ["PRIMARY", "REQUIRED"].includes(item.strength))) {
-      const requiredCategories = new Set(positiveCategoryRules.map((item) => item.category));
-      const categoryPool = pool.filter((place) => requiredCategories.has(place.category));
+      const categoryPool = pool.filter((place) => positiveCategoryRules.some((rule) => placeMatchesCategoryRule(place, rule)));
       if (categoryPool.length) pool = categoryPool;
     }
     if (input.marketFocus) {
@@ -290,7 +292,53 @@ export function buildPlan(places, rawInput) {
   if (caveatedStops) {
     warnings.push(`${caveatedStops} provisional catalogue ${caveatedStops === 1 ? "lead is" : "leads are"} included with explicit caveats.`);
   }
-  return { days, warnings: unique(warnings), input, candidateCount: basePool.length };
+  const validation = validateBuiltPlan(days, input);
+  for (const issue of validation.issues) warnings.push(issue);
+  return { days, warnings: unique(warnings), input, candidateCount: basePool.length, validation };
+}
+
+export function assessPlanCoverage(places, rawInput) {
+  const input = normalizeInput(rawInput);
+  const date = input.startDate;
+  const area = input.areas[0] || "ANY";
+  let pool = dedupeCandidates(places.filter((place) => eligible(place, input)))
+    .filter((place) => availabilityForDate(place, date).status !== "closed");
+  if (area !== "ANY") pool = pool.filter((place) => areaFit(place, area));
+  if (input.excludeGeoScopes.length) pool = pool.filter((place) => input.excludeGeoScopes.every((scope) => !geographyFit(place, scope)));
+  if (input.geoScopes.length) pool = pool.filter((place) => geographyScopesFit(place, input.geoScopes, input.scopeMode));
+  if (input.routeStart && input.routeEnd && !isRoundTrip(input)) pool = pool.filter((place) => routeFit(place, input));
+
+  const requiredRules = input.categoryPreferences.filter((rule) => ["PRIMARY", "REQUIRED"].includes(rule.strength) && rule.minStops > 0);
+  const requirements = requiredRules.map((rule) => {
+    const categoryMatches = pool.filter((place) => place.category === rule.category);
+    const exactMatches = categoryMatches.filter((place) => placeMatchesCategoryRule(place, rule));
+    return {
+      category: rule.category,
+      label: rule.conceptLabel || CATEGORY_LABELS[rule.category] || rule.category,
+      required: rule.minStops,
+      exactCount: exactMatches.length,
+      categoryCount: categoryMatches.length,
+      conceptRequired: rule.conceptRequired,
+      satisfied: exactMatches.length >= rule.minStops,
+    };
+  });
+  const missingRequirements = requirements.filter((item) => !item.satisfied);
+  const exactPool = requiredRules.length && requiredRules.every((rule) => ["PRIMARY", "REQUIRED"].includes(rule.strength))
+    ? pool.filter((place) => requiredRules.some((rule) => placeMatchesCategoryRule(place, rule))) : pool;
+  const targetStopCount = input.pace === "full" ? 6 : input.pace === "relaxed" ? 4 : NORMAL_TARGET_STOPS;
+  const shortDay = timeToMinutes(input.endTime) - timeToMinutes(input.startTime) <= 5 * 60;
+  const defaultMinimum = shortDay ? 3 : NORMAL_MINIMUM_STOPS;
+  const minimumStopCount = input.minimumStopsOverride || defaultMinimum;
+  const candidateCount = exactPool.length;
+  let status = "READY";
+  if (missingRequirements.length || candidateCount < minimumStopCount) status = "CLARIFICATION_REQUIRED";
+  else if (candidateCount === 3) status = "LIMITED";
+  return {
+    status, candidateCount, targetStopCount, minimumStopCount, shortDay, requirements, missingRequirements,
+    canWiden: input.geoScopes.length > 0,
+    canRelaxSubtype: missingRequirements.some((item) => item.conceptRequired && item.categoryCount >= item.required),
+    reason: coverageReason(missingRequirements, candidateCount, minimumStopCount),
+  };
 }
 
 export function availabilityForDate(place, date) {
@@ -364,8 +412,48 @@ function normalizeInput(input) {
     avoidCore: Boolean(input.avoidCore), noBigMuseums: Boolean(input.noBigMuseums), excludeMuseums: Boolean(input.excludeMuseums),
     outdoorOnly: Boolean(input.outdoorOnly), outdoorPreference: Boolean(input.outdoorPreference), crowdSensitive: Boolean(input.crowdSensitive),
     marketFocus: Boolean(input.marketFocus), weekendFlexible: Boolean(input.weekendFlexible),
+    minimumStopsOverride: clamp(Math.trunc(Number(input.minimumStopsOverride) || 0), 0, 6),
     mustHaves: splitTerms(input.mustHaves), avoidTerms: splitTerms(input.avoidTerms),
   };
+}
+
+function validateBuiltPlan(days, input) {
+  const day = days[0];
+  if (!day) return emptyValidation(input, "No coherent set of stops fits the request and time window.");
+  const stops = day.stops.map((stop) => stop.place);
+  const shortDay = timeToMinutes(input.endTime) - timeToMinutes(input.startTime) <= 5 * 60;
+  const minimumStopCount = input.minimumStopsOverride || (shortDay ? 3 : NORMAL_MINIMUM_STOPS);
+  const missingRequirements = input.categoryPreferences
+    .filter((rule) => ["PRIMARY", "REQUIRED"].includes(rule.strength) && rule.minStops > 0)
+    .flatMap((rule) => {
+      const count = stops.filter((place) => placeMatchesCategoryRule(place, rule)).length;
+      return count >= rule.minStops ? [] : [{ category: rule.category,
+        label: rule.conceptLabel || CATEGORY_LABELS[rule.category] || rule.category, required: rule.minStops, actual: count }];
+    });
+  const missingBreak = input.breaks.some((item) => item.required)
+    && day.breaks.filter((item) => item.type).length < input.breaks.filter((item) => item.required).length;
+  const issues = [];
+  if (stops.length < minimumStopCount) issues.push(`Only ${stops.length} exact ${stops.length === 1 ? "stop fits" : "stops fit"}; review the proposed relaxation before treating this as a complete day.`);
+  for (const missing of missingRequirements) issues.push(`The finished route does not yet include the required ${missing.label}.`);
+  if (missingBreak) issues.push("The requested break does not fit the current route and time window.");
+  return { status: issues.length ? "CLARIFICATION_REQUIRED" : stops.length === 3 ? "LIMITED" : "READY",
+    stopCount: stops.length, minimumStopCount, missingRequirements, missingBreak, issues };
+}
+
+function emptyValidation(input, issue) {
+  const shortDay = timeToMinutes(input.endTime) - timeToMinutes(input.startTime) <= 5 * 60;
+  return { status: "CLARIFICATION_REQUIRED", stopCount: 0,
+    minimumStopCount: input.minimumStopsOverride || (shortDay ? 3 : NORMAL_MINIMUM_STOPS),
+    missingRequirements: [], missingBreak: false, issues: [issue] };
+}
+
+function coverageReason(missing, candidateCount, minimum) {
+  if (missing.length) {
+    const labels = missing.map((item) => item.label).join(", ");
+    return `The current catalogue and geography cannot yet supply the required ${labels}.`;
+  }
+  if (candidateCount < minimum) return `Only ${candidateCount} exact ${candidateCount === 1 ? "match is" : "matches are"} available; ${minimum} are normally needed for this day.`;
+  return `${candidateCount} exact catalogue matches are available for a coherent day.`;
 }
 
 function eligible(place, input) {
@@ -475,6 +563,10 @@ function scorePlace(place, input, area, date) {
   if (input.experience.semanticTerms.length) {
     const matches = semanticMatches(place, input.experience.semanticTerms);
     score += matches * (input.experience.strictConcept ? 18 : 8);
+  }
+  if (categoryRule?.semanticTerms.length) {
+    const matches = semanticMatches(place, categoryRule.semanticTerms);
+    score += matches * (categoryRule.conceptRequired ? 22 : 9);
   }
   if (input.categories.includes(place.category) || categoryRule) score += categoryCharacterScore(place) * 6;
   for (const mood of input.moods) score += Number(place.moods?.[mood] || 0) * 5;
@@ -844,7 +936,11 @@ function normalizeCategoryPreferences(value) {
     if (!CATEGORY_LABELS[category] || !allowedStrengths.has(strength)) return [];
     const minStops = clamp(Math.trunc(Number(item.minStops) || 0), 0, 6);
     const maxStops = clamp(Math.trunc(Number(item.maxStops) || 6), minStops, 6);
-    return [{ category, strength, minStops, maxStops }];
+    const semanticTerms = unique((Array.isArray(item.semanticTerms) ? item.semanticTerms : [])
+      .map((term) => normalText(term).trim()).filter(Boolean)).slice(0, 10);
+    return [{ category, strength, minStops, maxStops,
+      conceptLabel: String(item.conceptLabel || "").trim().slice(0, 120), semanticTerms,
+      conceptRequired: Boolean(item.conceptRequired) && semanticTerms.length > 0 }];
   });
   return [...new Map(preferences.map((item) => [item.category, item])).values()];
 }
@@ -936,6 +1032,10 @@ function semanticMatches(place, terms) {
 
 function semanticFit(place, terms) { return semanticMatches(place, terms) > 0; }
 
+function placeMatchesCategoryRule(place, rule) {
+  return place.category === rule.category && (!rule.conceptRequired || semanticFit(place, rule.semanticTerms));
+}
+
 function termVariants(value) {
   const term = normalText(value).trim();
   if (!term) return [];
@@ -988,7 +1088,8 @@ function seedRequiredCategories(pool, initial, input, area, date, used, desired)
   const rules = input.categoryPreferences.filter((item) => ["PRIMARY", "REQUIRED"].includes(item.strength) && item.minStops > 0);
   for (const rule of rules) {
     while (selected.length < desired && selected.filter((place) => place.category === rule.category).length < rule.minStops) {
-      const candidate = pool.filter((place) => place.category === rule.category && !used.has(place.id)
+      const candidate = pool.filter((place) => place.category === rule.category
+          && (!rule.conceptRequired || semanticFit(place, rule.semanticTerms)) && !used.has(place.id)
           && !selected.some((chosen) => chosen.id === place.id) && withinRouteWalkingBudget([...selected, place], input))
         .sort((a, b) => requiredSeedScore(b, input, area, date) - requiredSeedScore(a, input, area, date))[0];
       if (!candidate) break;

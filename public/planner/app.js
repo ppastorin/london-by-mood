@@ -1,4 +1,4 @@
-import { CATEGORY_LABELS, buildPlan } from "./planner-core.js";
+import { CATEGORY_LABELS, assessPlanCoverage, buildPlan } from "./planner-core.js";
 
 const MOOD_LABELS = Object.freeze({
   quiet: "Quiet", unexpected: "Unexpected", beautiful: "Beautiful", weird: "A little weird",
@@ -18,6 +18,8 @@ let currentInterpretation;
 let currentPrompt = "";
 let currentAnswers = "{}";
 let currentPlan;
+let currentCoverage;
+let minimumStopsOverride = 0;
 let plannerMap;
 let currentRouteCoordinates = [];
 const touched = new Set();
@@ -73,7 +75,8 @@ async function applyPrompt() {
   try {
     const interpretation = await requestInterpretation(promptInput.value, {}, true);
     touched.clear();
-    applyInterpretation(interpretation);
+    minimumStopsOverride = 0;
+    await applyInterpretation(interpretation);
   } catch (error) {
     insights.innerHTML = `<span class="insight-empty">${escapeHtml(error.message)}</span>`;
     clarificationPanel.hidden = true;
@@ -94,7 +97,8 @@ async function refinePrompt() {
   button.textContent = "Refining…";
   try {
     const interpretation = await requestInterpretation(promptInput.value, answers, true);
-    applyInterpretation(interpretation);
+    minimumStopsOverride = 0;
+    await applyInterpretation(interpretation);
   } catch (error) {
     clarificationPanel.querySelector(".clarification-status").textContent = error.message;
   } finally {
@@ -103,7 +107,7 @@ async function refinePrompt() {
   }
 }
 
-function applyInterpretation(interpretation) {
+async function applyInterpretation(interpretation) {
   if (interpretation.visitDate && !touched.has("start-date")) document.querySelector("#start-date").value = interpretation.visitDate;
   else if ((interpretation.preferredWeekdays?.length || interpretation.preferredMonths?.length) && !touched.has("start-date")) {
     document.querySelector("#start-date").value = nearestPreferredDate(interpretation.preferredWeekdays, interpretation.preferredMonths);
@@ -146,6 +150,7 @@ function applyInterpretation(interpretation) {
     insights.innerHTML += `<span class="insight-warning">Could not resolve: ${escapeHtml(interpretation.unresolvedGeography.map((item) => item.label).join(", "))}. Edit the location below.</span>`;
   }
   renderClarification(interpretation);
+  if (!interpretation.clarifications?.length) await reviewCoverage(interpretation);
 }
 
 async function generate(event) {
@@ -157,39 +162,22 @@ async function generate(event) {
     let intent = currentInterpretation || emptyInterpretation();
     if (promptInput.value.trim() && (!currentInterpretation || currentPrompt !== promptInput.value.trim())) {
       intent = await requestInterpretation(promptInput.value, {}, true);
-      applyInterpretation(intent);
+      await applyInterpretation(intent);
     }
     if (intent.clarifications?.length) throw new Error("Answer the AI follow-up questions and apply the answers before building the itinerary.");
     const geography = await collectResolvedGeography();
     const places = await loadPlaces();
-    const checkedCategories = checkedValues("category");
-    const checkedMoods = checkedValues("mood");
-    const menuCategoriesOverride = touched.has("categories");
-    const plan = buildPlan(places, {
-      days: 1, startDate: document.querySelector("#start-date").value,
-      startTime: document.querySelector("#start-time").value, endTime: document.querySelector("#end-time").value,
-      pace: document.querySelector("#pace").value, transport: document.querySelector("#transport").value,
-      familiarity: document.querySelector("#familiarity").value, areas: ["ANY"],
-      scopeMode: touched.has("geography") ? "ALL" : intent.scopeMode,
-      geoScopes: geography.filter((item) => item.role === "SCOPE"), excludeGeoScopes: geography.filter((item) => item.role === "EXCLUDE"),
-      routeStart: pointForRole(geography, "START"), routeWaypoints: pointsForRole(geography, "VIA"), routeEnd: pointForRole(geography, "END"),
-      routePolicy: {
-        style: document.querySelector("#route-style").value,
-        maxWalkingKm: Number(document.querySelector("#max-walking-km").value) || 0,
-      },
-      breaks: touched.has("planned-break") ? breaksFromControl(document.querySelector("#planned-break").value) : intent.breaks,
-      categories: menuCategoriesOverride ? checkedCategories : intent.categories,
-      categoryPreferences: menuCategoriesOverride ? checkedCategories.map((category) => ({ category, strength: "PREFERRED", minStops: 0, maxStops: 6 })) : intent.categoryPreferences,
-      excludedCategories: intent.excludedCategories, primaryCategory: menuCategoriesOverride ? "" : intent.primaryCategory,
-      experience: menuCategoriesOverride ? { ...intent.experience, strictCategory: false, strictConcept: false } : intent.experience,
-      moods: touched.has("moods") ? checkedMoods : intent.moods, impact: intent.impact, season: intent.season,
-      avoidCore: document.querySelector("#avoid-core").checked, noBigMuseums: document.querySelector("#no-big-museums").checked,
-      excludeMuseums: intent.excludedCategories?.includes("MUSEUM"), outdoorOnly: intent.outdoorOnly,
-      outdoorPreference: intent.outdoorPreference, crowdSensitive: intent.crowdSensitive,
-      marketFocus: intent.marketFocus, weekendFlexible: intent.weekendFlexible,
-      mustHaves: [...(intent.mustHaves || []), ...splitInput(document.querySelector("#must-haves").value)],
-      avoidTerms: [...(intent.avoidTerms || []), ...splitInput(document.querySelector("#avoid-terms").value)],
-    });
+    const plannerInput = plannerInputFromControls(intent, geography);
+    const coverage = assessPlanCoverage(places, plannerInput);
+    if (coverage.status === "CLARIFICATION_REQUIRED" && !minimumStopsOverride) {
+      currentCoverage = coverage;
+      renderCoverageClarification(coverage, intent);
+      throw new Error(coverage.reason);
+    }
+    const plan = buildPlan(places, plannerInput);
+    if (plan.validation?.status === "CLARIFICATION_REQUIRED") {
+      throw new Error(plan.validation.issues[0] || "The finished route does not yet satisfy the confirmed brief.");
+    }
     currentPlan = plan;
     await renderPlan(plan);
   } catch (error) {
@@ -208,6 +196,96 @@ async function loadPlaces() {
     return payload.places;
   }).catch((error) => { placesPromise = null; throw error; });
   return placesPromise;
+}
+
+function plannerInputFromControls(intent, geography) {
+  const checkedCategories = checkedValues("category");
+  const checkedMoods = checkedValues("mood");
+  const menuCategoriesOverride = touched.has("categories");
+  return {
+    days: 1, startDate: document.querySelector("#start-date").value,
+    startTime: document.querySelector("#start-time").value, endTime: document.querySelector("#end-time").value,
+    pace: document.querySelector("#pace").value, transport: document.querySelector("#transport").value,
+    familiarity: document.querySelector("#familiarity").value, areas: ["ANY"],
+    scopeMode: touched.has("geography") ? "ALL" : intent.scopeMode,
+    geoScopes: geography.filter((item) => item.role === "SCOPE"), excludeGeoScopes: geography.filter((item) => item.role === "EXCLUDE"),
+    routeStart: pointForRole(geography, "START"), routeWaypoints: pointsForRole(geography, "VIA"), routeEnd: pointForRole(geography, "END"),
+    routePolicy: { style: document.querySelector("#route-style").value,
+      maxWalkingKm: Number(document.querySelector("#max-walking-km").value) || 0 },
+    breaks: touched.has("planned-break") ? breaksFromControl(document.querySelector("#planned-break").value) : intent.breaks,
+    categories: menuCategoriesOverride ? checkedCategories : intent.categories,
+    categoryPreferences: menuCategoriesOverride
+      ? checkedCategories.map((category) => ({ category, strength: "PREFERRED", minStops: 0, maxStops: 6,
+        conceptLabel: "", semanticTerms: [], conceptRequired: false })) : intent.categoryPreferences,
+    excludedCategories: intent.excludedCategories, primaryCategory: menuCategoriesOverride ? "" : intent.primaryCategory,
+    experience: menuCategoriesOverride ? { ...intent.experience, strictCategory: false, strictConcept: false } : intent.experience,
+    moods: touched.has("moods") ? checkedMoods : intent.moods, impact: intent.impact, season: intent.season,
+    avoidCore: document.querySelector("#avoid-core").checked, noBigMuseums: document.querySelector("#no-big-museums").checked,
+    excludeMuseums: intent.excludedCategories?.includes("MUSEUM"), outdoorOnly: intent.outdoorOnly,
+    outdoorPreference: intent.outdoorPreference, crowdSensitive: intent.crowdSensitive,
+    marketFocus: intent.marketFocus, weekendFlexible: intent.weekendFlexible,
+    minimumStopsOverride,
+    mustHaves: [...(intent.mustHaves || []), ...splitInput(document.querySelector("#must-haves").value)],
+    avoidTerms: [...(intent.avoidTerms || []), ...splitInput(document.querySelector("#avoid-terms").value)],
+  };
+}
+
+async function reviewCoverage(intent) {
+  const places = await loadPlaces();
+  const geography = intent.resolvedGeography || [];
+  currentCoverage = assessPlanCoverage(places, plannerInputFromControls(intent, geography));
+  if (currentCoverage.status === "CLARIFICATION_REQUIRED") renderCoverageClarification(currentCoverage, intent);
+  else {
+    clarificationPanel.hidden = true;
+    clarificationPanel.innerHTML = "";
+    insights.innerHTML += `<span class="interpretation-confirmed">Catalogue check passed · ${currentCoverage.candidateCount} exact matches</span>`;
+  }
+}
+
+function renderCoverageClarification(coverage, intent) {
+  const missing = coverage.missingRequirements[0];
+  const actions = [];
+  if (coverage.canWiden) actions.push({ value: "widen", label: "Widen the search slightly within this part of London" });
+  if (coverage.canRelaxSubtype && missing) actions.push({ value: `relax:${missing.category}`, label: `Keep the area; allow broader ${CATEGORY_LABELS[missing.category].toLowerCase()}` });
+  if (missing && !coverage.canRelaxSubtype) actions.push({ value: `drop:${missing.category}`, label: `Continue without ${missing.label}` });
+  if (!missing && coverage.candidateCount > 0) actions.push({ value: "shorter", label: `Build the shorter ${coverage.candidateCount}-stop exact plan` });
+  actions.push({ value: "revise", label: "Revise my request" });
+  clarificationPanel.hidden = false;
+  clarificationPanel.innerHTML = `<strong>One catalogue question before planning</strong>
+    <p>${escapeHtml(coverage.reason)}</p>
+    <label for="coverage-choice">What should the planner do?
+      <select id="coverage-choice"><option value="" selected>Select an answer</option>
+        ${actions.map((item) => `<option value="${escapeAttribute(item.value)}">${escapeHtml(item.label)}</option>`).join("")}
+      </select></label>
+    <button id="coverage-button" class="refine-button" type="button">Apply this choice</button><span class="clarification-status" aria-live="polite"></span>`;
+  document.querySelector("#coverage-button").addEventListener("click", () => applyCoverageChoice(intent));
+}
+
+async function applyCoverageChoice(intent) {
+  const choice = document.querySelector("#coverage-choice")?.value;
+  const status = clarificationPanel.querySelector(".clarification-status");
+  if (!choice) { status.textContent = "Choose an option before continuing."; return; }
+  if (choice === "revise") { promptInput.focus(); return; }
+  if (choice === "widen") {
+    intent.resolvedGeography = (intent.resolvedGeography || []).map((item) => item.role === "SCOPE"
+      ? { ...item, radiusKm: Math.min(25, Math.max(item.radiusKm + 1, item.radiusKm * 1.35)) } : item);
+    intent.geoScopes = intent.resolvedGeography.filter((item) => item.role === "SCOPE");
+    renderGeography(intent.resolvedGeography);
+  } else if (choice.startsWith("relax:")) {
+    const category = choice.split(":")[1];
+    intent.categoryPreferences = intent.categoryPreferences.map((item) => item.category === category
+      ? { ...item, conceptRequired: false } : item);
+    insights.innerHTML += `<span class="insight-warning">Subtype relaxed with your approval: ${escapeHtml(CATEGORY_LABELS[category])}</span>`;
+  } else if (choice.startsWith("drop:")) {
+    const category = choice.split(":")[1];
+    intent.categoryPreferences = intent.categoryPreferences.filter((item) => item.category !== category);
+    intent.categories = intent.categories.filter((item) => item !== category);
+    document.querySelector(`[name=category][value="${category}"]`).checked = false;
+  } else if (choice === "shorter") {
+    minimumStopsOverride = Math.max(1, currentCoverage.candidateCount);
+  }
+  status.textContent = "Checking the revised brief…";
+  await reviewCoverage(intent);
 }
 
 async function renderPlan(plan) {
@@ -399,7 +477,7 @@ function addPdfFooters(doc) {
 function renderClarification(interpretation) {
   const questions = interpretation.clarifications || [];
   clarificationPanel.hidden = !questions.length;
-  if (!questions.length) { clarificationPanel.innerHTML = ""; insights.innerHTML += `<span class="interpretation-confirmed">Ready to review and build</span>`; return; }
+  if (!questions.length) { clarificationPanel.innerHTML = ""; return; }
   clarificationPanel.innerHTML = `<strong>${questions.length === 1 ? "One useful question" : `${questions.length} useful questions`} before planning</strong>
     ${questions.map((item) => `<label for="clarification-${escapeAttribute(item.id)}">${escapeHtml(item.question)}${item.reason ? `<span class="clarification-reason">${escapeHtml(item.reason)}</span>` : ""}
       <select id="clarification-${escapeAttribute(item.id)}" data-clarification-id="${escapeAttribute(item.id)}"><option value="" selected>Select an answer</option>

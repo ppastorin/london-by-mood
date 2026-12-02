@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 
 import { normalizePlannerIntent, PLANNER_INTENT_SCHEMA_VERSION } from "../src/planner-interpreter.js";
-import { buildPlan } from "../public/planner/planner-core.js";
+import { assessPlanCoverage, buildPlan } from "../public/planner/planner-core.js";
 import worker from "../src/worker.js";
 
 const originalFetch = globalThis.fetch;
@@ -98,6 +98,67 @@ test("alternative broad areas and a multi-theme day remain distinct intent", () 
   assert.equal(intent.experience.strictConcept, false);
   assert.equal(intent.breaks[0].durationMinutes, 90);
   assert.equal(intent.clarifications.length, 1);
+});
+
+test("multi-theme subtype semantics remain attached to their own categories", () => {
+  const intent = normalizePlannerIntent(rawIntent({
+    categoryPreferences: [
+      { category: "RELIGIOUS", strength: "REQUIRED", minStops: 1, maxStops: 6, maxStopsExplicit: false,
+        conceptLabel: "churches", semanticTerms: ["church", "chapel", "abbey"], conceptRequired: true },
+      { category: "PARK", strength: "REQUIRED", minStops: 1, maxStops: 6, maxStopsExplicit: false,
+        conceptLabel: "gardens", semanticTerms: ["garden"], conceptRequired: true },
+      { category: "SHOPPING", strength: "REQUIRED", minStops: 1, maxStops: 6, maxStopsExplicit: false,
+        conceptLabel: "secondhand bookshops", semanticTerms: ["secondhand bookshop", "used books", "antiquarian books"], conceptRequired: true },
+    ],
+  }));
+
+  assert.deepEqual(intent.categoryPreferences.map((item) => [item.category, item.conceptLabel, item.conceptRequired]), [
+    ["RELIGIOUS", "churches", true], ["PARK", "gardens", true], ["SHOPPING", "secondhand bookshops", true],
+  ]);
+  assert.deepEqual(intent.experience.semanticTerms, []);
+});
+
+test("coverage prefers four exact multi-theme stops to a fifth approximate stop", () => {
+  const places = [
+    fixture("church-1", "St Anne Church", "RELIGIOUS", 51.5000, -.2000, "A quiet parish church."),
+    fixture("church-2", "St Mark Chapel", "RELIGIOUS", 51.5010, -.2000, "A small historic chapel."),
+    fixture("garden", "Walled Garden", "PARK", 51.5020, -.2000, "A contemplative garden."),
+    fixture("books", "Old Pages", "SHOPPING", 51.5030, -.2000, "An independent secondhand bookshop with used books."),
+    fixture("market", "Weekend Food Market", "SHOPPING", 51.5040, -.2000, "A local food market."),
+  ];
+  const input = {
+    startDate: "2026-10-26", startTime: "09:00", endTime: "19:00", pace: "balanced", transport: "walking",
+    categories: ["RELIGIOUS", "PARK", "SHOPPING"], categoryPreferences: [
+      { category: "RELIGIOUS", strength: "REQUIRED", minStops: 1, maxStops: 6,
+        conceptLabel: "churches", semanticTerms: ["church", "chapel"], conceptRequired: true },
+      { category: "PARK", strength: "REQUIRED", minStops: 1, maxStops: 6,
+        conceptLabel: "gardens", semanticTerms: ["garden"], conceptRequired: true },
+      { category: "SHOPPING", strength: "REQUIRED", minStops: 1, maxStops: 6,
+        conceptLabel: "secondhand bookshops", semanticTerms: ["secondhand bookshop", "used books"], conceptRequired: true },
+    ],
+  };
+
+  const coverage = assessPlanCoverage(places, input);
+  const plan = buildPlan(places, input);
+  assert.equal(coverage.status, "READY");
+  assert.equal(coverage.candidateCount, 4);
+  assert.equal(plan.validation.status, "READY");
+  assert.deepEqual(plan.days[0].stops.map((stop) => stop.place.id).sort(), ["books", "church-1", "church-2", "garden"]);
+  assert.ok(!plan.days[0].stops.some((stop) => stop.place.id === "market"));
+});
+
+test("coverage asks before producing a sparse full day but accepts three stops for a short day", () => {
+  const places = [
+    fixture("one", "One Garden", "PARK", 51.50, -.20, "A garden."),
+    fixture("two", "Two Garden", "PARK", 51.501, -.20, "A garden."),
+    fixture("three", "Three Garden", "PARK", 51.502, -.20, "A garden."),
+  ];
+  const base = { startDate: "2026-10-26", pace: "balanced", transport: "walking", categories: ["PARK"],
+    categoryPreferences: [{ category: "PARK", strength: "REQUIRED", minStops: 1, maxStops: 6,
+      conceptLabel: "gardens", semanticTerms: ["garden"], conceptRequired: true }] };
+
+  assert.equal(assessPlanCoverage(places, { ...base, startTime: "09:00", endTime: "19:00" }).status, "CLARIFICATION_REQUIRED");
+  assert.equal(assessPlanCoverage(places, { ...base, startTime: "10:00", endTime: "15:00" }).status, "LIMITED");
 });
 
 test("alternative geographic scopes are treated as alternatives rather than an intersection", () => {
@@ -236,6 +297,7 @@ test("generic resolved geography and AI semantic terms are enforced without fall
 
 test("planner interpretation endpoint uses Workers AI structured output and resolves arbitrary geography", async () => {
   let modelRequest;
+  let modelOptions;
   const geocodeQueries = [];
   globalThis.fetch = async (url) => {
     const requested = new URL(url);
@@ -246,7 +308,7 @@ test("planner interpretation endpoint uses Workers AI structured output and reso
     return Response.json([{ display_name: "Kensington, London, United Kingdom", lat: "51.5008", lon: "-0.191",
       boundingbox: ["51.480", "51.520", "-0.230", "-0.150"], type: "suburb" }]);
   };
-  const AI = { run: async (_model, request) => { modelRequest = request; return { response: rawIntent({
+  const AI = { run: async (_model, request, options) => { modelRequest = request; modelOptions = options; return { response: rawIntent({
     geography: [{ day: 0, role: "SCOPE", relation: "IN", query: "Kensington area", label: "Kensington", radiusKm: 3 }],
     categoryPreferences: [{ category: "RELIGIOUS", strength: "PRIMARY", minStops: 4, maxStops: 6 }],
     experience: { label: "compact church walk", semanticTerms: ["church", "chapel", "cathedral", "abbey"], strictCategory: true, strictConcept: true, compact: true },
@@ -256,7 +318,8 @@ test("planner interpretation endpoint uses Workers AI structured output and reso
   const response = await worker.fetch(new Request("https://example.com/api/planner/interpret", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ prompt: "A compact one day walk across the best churches in Kensington area" }),
-  }), { PLANNER_ENABLED: "true", AI, GEOCODING_API_URL: "https://nominatim.openstreetmap.org/search", ASSETS: assets() }, context());
+  }), { PLANNER_ENABLED: "true", PLANNER_AI_GATEWAY_ID: "default", AI,
+    GEOCODING_API_URL: "https://nominatim.openstreetmap.org/search", ASSETS: assets() }, context());
   const payload = await response.json();
 
   assert.equal(response.status, 200);
@@ -267,8 +330,11 @@ test("planner interpretation endpoint uses Workers AI structured output and reso
   assert.equal(payload.intent.routeStart, undefined);
   assert.deepEqual(geocodeQueries, ["Kensington area, London, UK", "Kensington, London, UK"]);
   assert.equal(modelRequest.response_format.type, "json_schema");
+  assert.deepEqual(modelOptions, { gateway: { id: "default", collectLog: true,
+    metadata: { feature: "planner-intent", schemaVersion: PLANNER_INTENT_SCHEMA_VERSION } } });
   assert.ok(modelRequest.response_format.json_schema.properties.routePolicy);
   assert.ok(modelRequest.response_format.json_schema.properties.breaks);
+  assert.ok(modelRequest.response_format.json_schema.properties.categoryPreferences.items.properties.conceptRequired);
   assert.match(modelRequest.messages[0].content, /Do not invent a SCOPE/);
   assert.match(modelRequest.messages[0].content, /routePolicy=DIRECT/);
   assert.match(modelRequest.messages[0].content, /plural or collective request/);
