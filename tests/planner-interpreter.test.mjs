@@ -162,6 +162,35 @@ test("coverage prefers four exact multi-theme stops to a fifth approximate stop"
   assert.ok(!plan.days[0].stops.some((stop) => stop.place.id === "market"));
 });
 
+test("compact mixed-theme planning chooses one complete cluster instead of distant high-scoring stops", () => {
+  const places = [
+    fixture("far-church", "Famous City Church", "RELIGIOUS", 51.515, -.095, "A famous historic church."),
+    fixture("local-church", "Fulham Parish Church", "RELIGIOUS", 51.470, -.210, "A quiet parish church."),
+    fixture("local-garden", "Fulham Palace Garden", "PARK", 51.472, -.212, "A contemplative garden."),
+    fixture("local-books", "Old Pages", "SHOPPING", 51.474, -.208, "A secondhand bookshop with used books."),
+    fixture("local-park", "Bishops Park Garden", "PARK", 51.475, -.215, "A riverside garden."),
+    fixture("far-garden", "Osterley Garden", "PARK", 51.480, -.350, "A landscaped garden."),
+  ];
+  const input = { startDate: "2026-12-02", startTime: "09:00", endTime: "19:00", pace: "balanced", transport: "mixed",
+    routePolicy: { style: "COMPACT", maxWalkingKm: 0 }, categories: ["RELIGIOUS", "PARK", "SHOPPING"], categoryPreferences: [
+      { category: "RELIGIOUS", strength: "REQUIRED", minStops: 1, maxStops: 6,
+        conceptLabel: "churches", semanticTerms: ["church", "chapel"], conceptRequired: true },
+      { category: "PARK", strength: "REQUIRED", minStops: 1, maxStops: 6,
+        conceptLabel: "gardens", semanticTerms: ["garden"], conceptRequired: true },
+      { category: "SHOPPING", strength: "REQUIRED", minStops: 1, maxStops: 6,
+        conceptLabel: "secondhand bookshops", semanticTerms: ["secondhand bookshop", "used books"], conceptRequired: true },
+    ] };
+
+  const coverage = assessPlanCoverage(places, input);
+  const plan = buildPlan(places, input);
+  assert.equal(coverage.status, "READY");
+  assert.equal(coverage.coherentCluster.complete, true);
+  assert.equal(plan.validation.status, "READY");
+  assert.ok(plan.days[0].stops.some((stop) => stop.place.id === "local-books"));
+  assert.ok(!plan.days[0].stops.some((stop) => stop.place.id === "far-church" || stop.place.id === "far-garden"));
+  assert.ok(plan.validation.spreadKm < 2);
+});
+
 test("coverage asks before producing a sparse full day but accepts three stops for a short day", () => {
   const places = [
     fixture("one", "One Garden", "PARK", 51.50, -.20, "A garden."),

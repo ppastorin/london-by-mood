@@ -235,6 +235,13 @@ export function buildPlan(places, rawInput) {
         warnings.push(`The selected day has only ${conceptPool.length} catalogue ${input.experience.label || "concept-matching"} ${conceptPool.length === 1 ? "place" : "places"} in scope.`);
       }
     }
+    const coherentCluster = bestRequiredCluster(pool, input, area, date);
+    if (coherentCluster) {
+      pool = coherentCluster.places;
+      if (!coherentCluster.complete) {
+        warnings.push("The requested place types are not all available inside one coherent cluster; the planner will not join distant parts of London to manufacture completeness.");
+      }
+    }
     if (input.familiarity === "first") {
       const landmarkPool = pool.filter((place) => landmarkProminence(place) >= 70);
       if (landmarkPool.length >= Math.min(PACE_STOPS[input.pace], 4)) pool = landmarkPool;
@@ -308,7 +315,9 @@ export function assessPlanCoverage(places, rawInput) {
   if (input.geoScopes.length) pool = pool.filter((place) => geographyScopesFit(place, input.geoScopes, input.scopeMode));
   if (input.routeStart && input.routeEnd && !isRoundTrip(input)) pool = pool.filter((place) => routeFit(place, input));
 
-  const requiredRules = input.categoryPreferences.filter((rule) => ["PRIMARY", "REQUIRED"].includes(rule.strength) && rule.minStops > 0);
+  const requiredRules = requiredCategoryRules(input);
+  const coherentCluster = bestRequiredCluster(pool, input, area, date);
+  if (coherentCluster) pool = coherentCluster.places;
   const requirements = requiredRules.map((rule) => {
     const categoryMatches = pool.filter((place) => place.category === rule.category);
     const exactMatches = categoryMatches.filter((place) => placeMatchesCategoryRule(place, rule));
@@ -335,6 +344,8 @@ export function assessPlanCoverage(places, rawInput) {
   else if (candidateCount === 3) status = "LIMITED";
   return {
     status, candidateCount, targetStopCount, minimumStopCount, shortDay, requirements, missingRequirements,
+    coherentCluster: coherentCluster ? { complete: coherentCluster.complete, radiusKm: coherentCluster.radiusKm,
+      center: { lat: coherentCluster.anchor.lat, lon: coherentCluster.anchor.lon } } : undefined,
     canWiden: input.geoScopes.length > 0,
     canRelaxSubtype: missingRequirements.some((item) => item.conceptRequired && item.categoryCount >= item.required),
     reason: coverageReason(missingRequirements, candidateCount, minimumStopCount),
@@ -432,12 +443,17 @@ function validateBuiltPlan(days, input) {
     });
   const missingBreak = input.breaks.some((item) => item.required)
     && day.breaks.filter((item) => item.type).length < input.breaks.filter((item) => item.required).length;
+  const compactLimitKm = compactClusterRadius(input);
+  const spreadKm = maximumPairDistance(stops);
   const issues = [];
   if (stops.length < minimumStopCount) issues.push(`Only ${stops.length} exact ${stops.length === 1 ? "stop fits" : "stops fit"}; review the proposed relaxation before treating this as a complete day.`);
   for (const missing of missingRequirements) issues.push(`The finished route does not yet include the required ${missing.label}.`);
   if (missingBreak) issues.push("The requested break does not fit the current route and time window.");
+  if (compactLimitKm && spreadKm > compactLimitKm * 2 + .5) {
+    issues.push(`The selected stops span ${spreadKm.toFixed(1)} km, which is too dispersed for the requested compact day.`);
+  }
   return { status: issues.length ? "CLARIFICATION_REQUIRED" : stops.length === 3 ? "LIMITED" : "READY",
-    stopCount: stops.length, minimumStopCount, missingRequirements, missingBreak, issues };
+    stopCount: stops.length, minimumStopCount, missingRequirements, missingBreak, spreadKm, issues };
 }
 
 function emptyValidation(input, issue) {
@@ -454,6 +470,43 @@ function coverageReason(missing, candidateCount, minimum) {
   }
   if (candidateCount < minimum) return `Only ${candidateCount} exact ${candidateCount === 1 ? "match is" : "matches are"} available; ${minimum} are normally needed for this day.`;
   return `${candidateCount} exact catalogue matches are available for a coherent day.`;
+}
+
+function requiredCategoryRules(input) {
+  return input.categoryPreferences.filter((rule) => ["PRIMARY", "REQUIRED"].includes(rule.strength) && rule.minStops > 0);
+}
+
+function compactClusterRadius(input) {
+  if (input.routeStart || input.routeEnd || (!input.experience.compact && input.routePolicy.style !== "COMPACT")) return 0;
+  return input.transport === "walking" ? 3 : input.transport === "mixed" ? 4 : input.transport === "transit" ? 5 : 6;
+}
+
+function bestRequiredCluster(pool, input, area, date) {
+  const rules = requiredCategoryRules(input);
+  const radiusKm = compactClusterRadius(input);
+  if (!radiusKm || !rules.length || !pool.length) return null;
+  const exact = pool.filter((place) => rules.some((rule) => placeMatchesCategoryRule(place, rule)));
+  const ranked = exact.map((anchor) => {
+    const places = pool.filter((place) => haversineKm(anchor.lat, anchor.lon, place.lat, place.lon) <= radiusKm);
+    const fulfilled = rules.reduce((sum, rule) => sum + Math.min(rule.minStops,
+      places.filter((place) => placeMatchesCategoryRule(place, rule)).length), 0);
+    const required = rules.reduce((sum, rule) => sum + rule.minStops, 0);
+    const exactCount = places.filter((place) => rules.some((rule) => placeMatchesCategoryRule(place, rule))).length;
+    const complete = fulfilled >= required;
+    return { anchor, places, radiusKm, complete,
+      score: Number(complete) * 10000 + fulfilled * 1000 + Math.min(exactCount, 8) * 20 + scorePlace(anchor, input, area, date) };
+  }).sort((a, b) => b.score - a.score);
+  return ranked[0] || null;
+}
+
+function maximumPairDistance(places) {
+  let maximum = 0;
+  for (let first = 0; first < places.length; first += 1) {
+    for (let second = first + 1; second < places.length; second += 1) {
+      maximum = Math.max(maximum, haversineKm(places[first].lat, places[first].lon, places[second].lat, places[second].lon));
+    }
+  }
+  return maximum;
 }
 
 function eligible(place, input) {
@@ -473,8 +526,8 @@ function selectDay(pool, locked, input, area, date, used) {
   if (input.routeStart || input.routeEnd) return selectAnchoredDay(pool, locked, input, area, date, used);
   const desired = PACE_STOPS[input.pace];
   const selected = seedRequiredCategories(pool, uniquePlaces(locked).slice(0, desired), input, area, date, used, desired);
-  const clusterRadius = input.experience.compact ? (input.transport === "walking" ? 3 : 5)
-    : input.marketFocus ? 30 : input.transport === "walking" ? 4 : input.transport === "transit" ? 12 : 8;
+  const clusterRadius = compactClusterRadius(input) || (input.experience.compact ? (input.transport === "walking" ? 3 : 5)
+    : input.marketFocus ? 30 : input.transport === "walking" ? 4 : input.transport === "transit" ? 12 : 8);
   const daySeed = selected[0] || [...pool].sort((a, b) => seedScore(b, pool, input, area, date, clusterRadius) - seedScore(a, pool, input, area, date, clusterRadius))[0];
   if (daySeed && !selected.some((place) => place.id === daySeed.id)) selected.push(daySeed);
   while (selected.length < desired) {
