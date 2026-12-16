@@ -1,6 +1,9 @@
 (() => {
   const locale = new URLSearchParams(window.location.search).get("lang") === "it" ? "it" : "en";
   const english = {
+    allCategories: "All",
+    categorySelection: "{count} selected",
+    noMatches: "No places match these filters. Try another place type or a wider distance.",
     fallbackPlace: "A place from the London Advanced collection.",
     currentLocation: "My current location",
     findingLocation: "Finding your current location…",
@@ -23,6 +26,9 @@
     routeCleared: "Route cleared. Choose a starting point and destination."
   };
   const italian = {
+    allCategories: "Tutti",
+    categorySelection: "{count} selezionati",
+    noMatches: "Nessun luogo corrisponde ai filtri. Prova un altro tipo di luogo o una distanza maggiore.",
     mapPoint: "Punto sulla mappa {lat}, {lon}",
     startSelectedOnMap: "Punto di partenza selezionato sulla mappa.",
     destinationSelectedOnMap: "Destinazione selezionata sulla mappa.",
@@ -99,7 +105,6 @@
       [".topbar h1", "Navigazione intelligente"],
       [".dev-badge", "Dati in tempo reale"],
       ["#message", "Caricamento della raccolta London Advanced…"],
-      [".controls section:nth-of-type(1) h2", "Scegli il percorso"],
       ['label[for="start-query"]', "Punto di partenza"],
       ['button[data-search="start"]', "Cerca"],
       ["#start-choice", "Non selezionato"],
@@ -109,14 +114,11 @@
       ['button[data-search="end"]', "Cerca"],
       ["#end-choice", "Non selezionato"],
       ["#pick-end", "Scegli sulla mappa"],
-      [".controls section:nth-of-type(2) h2", "Imposta la deviazione"],
-      [".controls section:nth-of-type(2) fieldset legend", "Distanza dal percorso"],
-      [".category-heading legend", "Luoghi da includere"],
-      ["#all-categories", "Tutti"],
-      ["#no-categories", "Nessuno"],
+      [".distance-filter legend", "Distanza dal percorso"],
+      ["#category-label", "Luoghi da includere"],
+      ["#category-count", "Tutti"],
       ["#route-button", "Calcola il percorso a piedi"],
-      ["#bikes-panel .step", "In tempo reale"],
-      ["#bikes-panel h2", "Santander Cycles nelle vicinanze"],
+      ["#bikes-title", "Santander Cycles nelle vicinanze"],
       ["#refresh-bikes", "Aggiorna"],
       ["#route-summary div:nth-of-type(1) small", "Percorso a piedi"],
       ["#route-summary div:nth-of-type(2) small", "Tempo stimato"],
@@ -137,6 +139,7 @@
     ];
     for (const [selector, value] of texts) setText(selector, value);
     document.querySelectorAll("#start-query, #end-query").forEach((input) => input.setAttribute("placeholder", "Indirizzo, stazione o CAP"));
+    document.querySelector(".controls")?.setAttribute("aria-label", "Ricerca percorso e filtri");
     document.querySelector("#map")?.setAttribute("aria-label", "Mappa interattiva del percorso");
   }
 

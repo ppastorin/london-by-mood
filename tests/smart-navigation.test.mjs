@@ -78,7 +78,7 @@ test("Smart Navigation removes duplicate branding only when embedded", async () 
   assert.match(html, /window\.self !== window\.top/);
   assert.match(html, /document\.documentElement\.classList\.add\("embedded"\)/);
   assert.match(html, /<header class="topbar">/);
-  assert.match(html, /smart-navigation\/styles\.css\?v=20261001-lean/);
+  assert.match(html, /smart-navigation\/styles\.css\?v=20261216-compact/);
   assert.match(styles, /\.embedded \.topbar\{display:none\}/);
   assert.match(styles, /\.embedded \.message\{margin-top:8px\}/);
 });
@@ -87,7 +87,7 @@ test("Smart Navigation cannot reuse place copy from an older editorial release",
   const html = await readFile(htmlPath, "utf8");
   const app = await readFile(appPath, "utf8");
 
-  assert.match(html, /smart-navigation\/app\.js\?v=20261105-princess-alice-v1/);
+  assert.match(html, /smart-navigation\/app\.js\?v=20261216-compact/);
   assert.match(app, /PLACES_CONTENT_VERSION="2026-11-05-princess-alice-v1"/);
   assert.match(app, /api\(`\/api\/pois\?limit=2000&content=/);
   assert.match(app, /\{cache:"no-store"\}/);
@@ -106,4 +106,23 @@ test("Italian Smart Navigation renders Italian place descriptions and hooks", as
   assert.match(app, /BOOKSHOP:"Librerie"/);
   assert.match(app, /BOOKSHOP:"Bookshops"/);
   assert.match(app, /place\.collections\|\|\[place\.category\]/);
+});
+
+test("Compact navigation offers grouped multi-select filters and a mobile disclosure", async () => {
+  const html = await readFile(htmlPath, "utf8");
+  const app = await readFile(appPath, "utf8");
+  const i18n = await readFile(i18nPath, "utf8");
+  const css = await readFile(stylesPath, "utf8");
+  assert.match(html, /class="route-search"/);
+  assert.match(html, /id="category-filter" open/);
+  assert.match(html, /id="categories"[^>]+aria-labelledby="category-label"/);
+  assert.match(app, /if\(code==="all"\)state\.categories\.clear\(\)/);
+  assert.match(app, /else if\(state\.categories\.has\(code\)\)state\.categories\.delete\(code\)/);
+  assert.match(app, /else state\.categories\.add\(code\)/);
+  assert.match(app, /button\.setAttribute\("aria-pressed",String\(active\)\)/);
+  assert.match(app, /if\(categories\.size&&/);
+  assert.match(app, /categories:\[\.\.\.state\.categories\]/);
+  assert.match(app, /state\.categories\.clear\(\);syncCategories\(\)/);
+  assert.match(i18n, /Nessun luogo corrisponde ai filtri/);
+  assert.match(css, /\.map-column:has\(\.results:not\(\[hidden\]\)\)/);
 });
